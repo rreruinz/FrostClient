@@ -30,20 +30,56 @@ local function round(parent, radius)
 	mk("UICorner", { CornerRadius = radius and UDim.new(0, radius) or UDim.new(1, 0) }, parent)
 end
 
--- rounded lines on a 24x24 grid: { x1, y1, x2, y2, ... }
-local ICONS = {
-	menu = { { 4, 4, 20, 4, 20, 20, 4, 20, 4, 4 }, { 10, 4, 10, 20 } },
-	users = {
-		{ 7, 5, 10, 5, 12, 7, 12, 10, 10, 12, 7, 12, 5, 10, 5, 7, 7, 5 },
-		{ 2.5, 20, 3.5, 17, 6, 15.5, 11, 15.5, 13.5, 17, 14.5, 20 },
-		{ 15, 5, 18, 7, 18, 10, 15, 12 },
-		{ 18, 15.5, 20.5, 17, 21.5, 20 },
-	},
-}
+-- icons are drawn on a 96x96 canvas, then scaled down so edges stay smooth
+local function shape(parent, color, x, y, w, h, radius, rotation)
+	local f = mk("Frame", {
+		BackgroundColor3 = color, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(w, h), Rotation = rotation or 0,
+	}, parent)
+	round(f, radius)
+	return f
+end
+
+local ICONS = {}
+
+function ICONS.menu(art, color) -- the Frost snowflake
+	local parts = {}
+	local function line(x1, y1, x2, y2)
+		local dx, dy = x2 - x1, y2 - y1
+		parts[#parts + 1] = shape(art, color, (x1 + x2) / 2, (y1 + y2) / 2,
+			math.sqrt(dx * dx + dy * dy) + 9, 9, nil, math.deg(math.atan2(dy, dx)))
+	end
+	for i = 0, 5 do
+		local a = math.rad(i * 60 - 90)
+		line(48, 48, 48 + math.cos(a) * 40, 48 + math.sin(a) * 40)
+		local x, y = 48 + math.cos(a) * 25, 48 + math.sin(a) * 25
+		for _, turn in ipairs({ -48, 48 }) do
+			local b = a + math.rad(turn)
+			line(x, y, x + math.cos(b) * 13, y + math.sin(b) * 13)
+		end
+	end
+	return parts
+end
+
+function ICONS.users(art, color) -- two filled silhouettes
+	local parts = {}
+	local function dome(x, y, w, h, inner, shift) -- the top of a rounded block
+		local clip = mk("Frame", {
+			BackgroundTransparency = 1, ClipsDescendants = true, Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(w, h),
+		}, art)
+		parts[#parts + 1] = shape(clip, color, shift + inner / 2, inner / 2, inner, inner, nil)
+	end
+	parts[#parts + 1] = shape(art, color, 36, 28, 34, 34)
+	dome(6, 52, 60, 32, 60, 0)
+	parts[#parts + 1] = shape(art, color, 70, 33, 25, 25)
+	dome(71, 55, 22, 26, 44, -22)
+	return parts
+end
 
 return function(ctx)
 	local T, gui = ctx.Theme, ctx.Gui
-	local WIDTH_PER_ITEM, HEIGHT = 124, 40
+	local WIDTH_PER_ITEM, HEIGHT = 46, 44
 	local width = #ctx.Items * WIDTH_PER_ITEM + 8
 	local SHOWN, HIDDEN = UDim2.new(0.5, 0, 0, 8), UDim2.new(0.5, 0, 0, -HEIGHT - 8)
 	local shown = false
@@ -66,41 +102,30 @@ return function(ctx)
 		local press = mk("UIScale", { Scale = 1 }, b)
 
 		local art = mk("Frame", {
-			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 19, 0.5, 0),
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.45),
 			Size = UDim2.fromOffset(96, 96),
 		}, b)
-		local artScale = mk("UIScale", { Scale = 15 / 96 }, art)
-		local lines = {}
-		for _, p in ipairs(ICONS[item.icon] or ICONS.menu) do
-			for n = 1, #p - 3, 2 do
-				local x1, y1, x2, y2 = p[n] * 4, p[n + 1] * 4, p[n + 2] * 4, p[n + 3] * 4
-				local dx, dy = x2 - x1, y2 - y1
-				local line = mk("Frame", {
-					BackgroundColor3 = T.Muted, AnchorPoint = Vector2.new(0.5, 0.5),
-					Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
-					Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 9, 9), Rotation = math.deg(math.atan2(dy, dx)),
-				}, art)
-				round(line)
-				lines[#lines + 1] = line
-			end
-		end
+		local artScale = mk("UIScale", { Scale = 20 / 96 }, art)
+		local parts = (ICONS[item.icon] or ICONS.menu)(art, T.Muted)
 
-		local caption = mk("TextLabel", {
-			BackgroundTransparency = 1, Text = item.name, Font = T.FontBold, TextSize = 12, TextColor3 = T.Muted,
-			Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -38, 1, 0), TextXAlignment = Enum.TextXAlignment.Left,
+		-- line under the icon while its window is open
+		local mark = mk("Frame", {
+			BackgroundColor3 = T.Accent, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -3),
+			Size = UDim2.fromOffset(0, 2),
 		}, b)
+		round(mark)
 
 		local function paint()
 			local on = item.isOn()
 			tw(b, { BackgroundTransparency = on and 0 or 1 })
-			tw(caption, { TextColor3 = on and T.Text or T.Muted })
-			for _, line in ipairs(lines) do tw(line, { BackgroundColor3 = on and T.Accent or T.Muted }) end
+			tw(mark, { Size = UDim2.fromOffset(on and 14 or 0, 2) }, 0.25, Enum.EasingStyle.Back)
+			for _, part in ipairs(parts) do tw(part, { BackgroundColor3 = on and T.Accent or T.Muted }) end
 		end
 		buttons[i] = paint
 
-		b.MouseEnter:Connect(function() tw(artScale, { Scale = 18 / 96 }, 0.22, Enum.EasingStyle.Back) end)
+		b.MouseEnter:Connect(function() tw(artScale, { Scale = 23 / 96 }, 0.22, Enum.EasingStyle.Back) end)
 		b.MouseLeave:Connect(function()
-			tw(artScale, { Scale = 15 / 96 })
+			tw(artScale, { Scale = 20 / 96 })
 			tw(press, { Scale = 1 })
 		end)
 		b.MouseButton1Down:Connect(function() tw(press, { Scale = 0.93 }, 0.08) end)
