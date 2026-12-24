@@ -799,20 +799,243 @@ end
 local Players = game:GetService("Players")
 local SoundService = game:GetService("SoundService")
 local terrain = workspace.Terrain
-local WEATHER = { -- texture, size, speed, lifetime, rate multiplier, color, stretch
-	Snow = { "sparkles_main", 0.35, 9, 7, 1, rgb(255, 255, 255), 0 },
-	Rain = { "sparkles_main", 0.6, 70, 1.4, 4, rgb(175, 200, 235), 2.5 },
-	Ash = { "smoke_main", 0.25, 5, 10, 0.6, rgb(90, 90, 95), 0 },
-	Fireflies = { "sparkles_main", 0.3, 2, 12, 0.2, rgb(215, 255, 120), 0 },
-	Embers = { "fire_main", 0.3, 4, 10, 0.5, rgb(255, 150, 60), 0 },
+-- 3D weather: every drop or flake is its own part with its own path, and it stops on the first solid surface
+-- size, fall speed (negative = rises), wind push, sway, density multiplier, transparency, colors
+local WEATHER = {
+	Rain = { size = Vector3.new(0.05, 2.4, 0.05), fall = 85, push = 1, sway = 0, mult = 2.5, alpha = 0.55,
+		colors = { rgb(180, 200, 230), rgb(205, 220, 240) }, streak = true, splash = true,
+		mood = { rgb(195, 205, 225), -0.3, 0.05, 0.85 } },
+	Storm = { size = Vector3.new(0.06, 3.4, 0.06), fall = 120, push = 2.2, sway = 0, mult = 3.5, alpha = 0.5,
+		colors = { rgb(165, 185, 215), rgb(200, 215, 235) }, streak = true, splash = true, bolts = true,
+		base = Vector3.new(14, 0, 6), mood = { rgb(150, 160, 190), -0.45, 0.15, 1 } },
+	Snow = { size = Vector3.new(0.16, 0.16, 0.16), fall = 6, push = 0.6, sway = 2.5, mult = 2.5, alpha = 0.1,
+		colors = { rgb(255, 255, 255), rgb(232, 240, 250) }, ball = true, settle = 3,
+		mood = { rgb(220, 232, 255), -0.2, 0, 0.7 } },
+	Blizzard = { size = Vector3.new(0.18, 0.18, 0.18), fall = 14, push = 2, sway = 5, mult = 4, alpha = 0.15,
+		colors = { rgb(255, 255, 255), rgb(220, 230, 245) }, ball = true, settle = 1, base = Vector3.new(30, 0, 10),
+		mood = { rgb(210, 222, 245), -0.45, -0.05, 0.95 } },
+	Sandstorm = { size = Vector3.new(0.08, 1.1, 0.08), fall = 7, push = 2, sway = 4, mult = 4, alpha = 0.35,
+		colors = { rgb(205, 170, 115), rgb(176, 138, 90) }, streak = true, base = Vector3.new(48, 0, 12),
+		mood = { rgb(255, 205, 140), -0.2, -0.1, 0.8 } },
+	Leaves = { size = Vector3.new(0.55, 0.04, 0.4), fall = 4, push = 1, sway = 5, mult = 0.5, alpha = 0,
+		colors = { rgb(214, 130, 45), rgb(180, 70, 40), rgb(220, 180, 60), rgb(130, 120, 50) },
+		tumble = true, settle = 5 },
+	Ash = { size = Vector3.new(0.18, 0.03, 0.15), fall = 2.5, push = 0.5, sway = 2, mult = 1.5, alpha = 0.15,
+		colors = { rgb(80, 78, 80), rgb(130, 125, 122) }, tumble = true, settle = 4,
+		mood = { rgb(220, 205, 195), -0.45, 0.1, 0.8 } },
+	Embers = { size = Vector3.new(0.12, 0.12, 0.12), fall = -5, push = 0.5, sway = 3, mult = 0.7, alpha = 0,
+		colors = { rgb(255, 140, 40), rgb(255, 90, 30), rgb(255, 200, 80) }, ball = true, glow = true, life = 6,
+		mood = { rgb(255, 215, 190), 0, 0.15, 0.6 } },
+	Fireflies = { size = Vector3.new(0.14, 0.14, 0.14), fall = 0, push = 0, sway = 3, mult = 0.3, alpha = 0,
+		colors = { rgb(215, 255, 110), rgb(255, 235, 130) }, ball = true, glow = true, blink = true, life = 9 },
 }
+
+local Players = game:GetService("Players")
+local random = Random.new()
+local sky = { folder = nil, kind = nil, drops = {}, splashes = {}, bolt = {}, boltLife = 0, nextBolt = 4, flash = 0 }
+local ray = RaycastParams.new()
+ray.FilterType = Enum.RaycastFilterType.Exclude
+ray.RespectCanCollide = true
+
+local function piece(color, material)
+	local part = Instance.new("Part")
+	part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.CastShadow = true, false, false, false, false
+	part.Color, part.Material = color, material or Enum.Material.SmoothPlastic
+	part.Parent = sky.folder
+	return part
+end
+
+-- (re)starts one drop; "anywhere" spreads the first batch along the whole fall so it does not arrive as a sheet
+local function spawnDrop(d, w, center, wind, anywhere)
+	local angle, reach = random:NextNumber(0, math.pi * 2), math.sqrt(random:NextNumber()) * v.area
+	local offset = Vector3.new(math.cos(angle) * reach, 0, math.sin(angle) * reach)
+	local push = wind * w.push
+	d.age, d.landed, d.phase = 0, nil, random:NextNumber(0, math.pi * 2)
+	d.life = w.life and w.life * random:NextNumber(0.6, 1.4) or 20
+	d.part.Transparency = w.alpha
+	if w.fall > 0 then
+		d.vel = Vector3.new(push.X, -w.fall * random:NextNumber(0.85, 1.15), push.Z)
+		-- start upwind so the drop arrives around the camera
+		local drift = Vector3.new(push.X, 0, push.Z) * (30 / math.abs(d.vel.Y))
+		d.pos = center + offset - drift + Vector3.new(0, random:NextNumber(26, 40), 0)
+		local hit = workspace:Raycast(d.pos, d.vel.Unit * 220, ray)
+		d.floor = hit and hit.Position.Y or center.Y - 45
+		d.normal = hit and hit.Normal or nil
+		if anywhere then
+			local t = random:NextNumber() * math.max(d.pos.Y - d.floor, 0) / math.abs(d.vel.Y)
+			d.pos = d.pos + d.vel * t
+		end
+	else -- rising or hovering: start just above the ground
+		local from = center + offset + Vector3.new(0, 12, 0)
+		local hit = workspace:Raycast(from, Vector3.new(0, -60, 0), ray)
+		local ground = hit and hit.Position or (from - Vector3.new(0, 18, 0))
+		d.pos = ground + Vector3.new(0, random:NextNumber(0.5, w.fall < 0 and 4 or 7), 0)
+		d.vel = Vector3.new(push.X, -w.fall * random:NextNumber(0.5, 1.5), push.Z)
+		d.floor = nil
+		if anywhere then d.age = random:NextNumber(0, d.life) end
+	end
+end
+
+local function splash(position, color)
+	for _, s in ipairs(sky.splashes) do
+		if s.age >= 0.28 then
+			s.age, s.pos, s.part.Color = 0, position, color
+			return
+		end
+	end
+	if #sky.splashes >= 90 then return end
+	local part = piece(color)
+	part.Shape = Enum.PartType.Cylinder
+	part.Transparency = 1
+	table.insert(sky.splashes, { part = part, age = 0, pos = position })
+end
+
+local function clearBolt()
+	for _, part in ipairs(sky.bolt) do part:Destroy() end
+	table.clear(sky.bolt)
+end
+
+local function strike(center)
+	clearBolt()
+	local angle, reach = random:NextNumber(0, math.pi * 2), random:NextNumber(120, 320)
+	local point = center + Vector3.new(math.cos(angle) * reach, 190, math.sin(angle) * reach)
+	for i = 1, 11 do
+		local nextPoint = point + Vector3.new(random:NextNumber(-14, 14), -19, random:NextNumber(-14, 14))
+		local part = piece(rgb(225, 232, 255), Enum.Material.Neon)
+		local width = 1.8 - i * 0.12
+		part.Size = Vector3.new(width, width, (nextPoint - point).Magnitude)
+		part.CFrame = CFrame.lookAt((point + nextPoint) / 2, nextPoint)
+		table.insert(sky.bolt, part)
+		point = nextPoint
+	end
+	sky.boltLife, sky.flash = 0.22, 1
+end
+
+local function runWeather(dt)
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	dt = math.min(dt, 0.05)
+	local w, center = WEATHER[v.weather], camera.CFrame.Position
+	local folder = own("Folder", camera)
+	if folder ~= sky.folder or sky.kind ~= v.weather then
+		folder:ClearAllChildren()
+		sky.folder, sky.kind = folder, v.weather
+		table.clear(sky.drops)
+		table.clear(sky.splashes)
+		table.clear(sky.bolt)
+		sky.flash, sky.boltLife = 0, 0
+	end
+	ray.FilterDescendantsInstances = { camera, Players.LocalPlayer.Character }
+
+	local now = os.clock()
+	local gust = 1 + math.noise(now * 0.25, 0.5) * 1.2
+	local wind = ((w.base or Vector3.zero) + Vector3.new(v.wind, 0, v.wind * 0.35)) * gust
+
+	local goal = math.min(math.floor(v.amount * w.mult), 1400)
+	while #sky.drops > goal do table.remove(sky.drops).part:Destroy() end
+	for _ = 1, math.min(goal - #sky.drops, 80) do -- built over a few frames to avoid a hitch
+		local part = piece(w.colors[random:NextInteger(1, #w.colors)], w.glow and Enum.Material.Neon or nil)
+		if w.ball then part.Shape = Enum.PartType.Ball end
+		local scale = random:NextNumber(0.6, 1.35)
+		part.Size = w.size * scale
+		local d = { part = part }
+		spawnDrop(d, w, center, wind, true)
+		table.insert(sky.drops, d)
+	end
+
+	local parts, frames = {}, {}
+	for _, d in ipairs(sky.drops) do
+		d.age = d.age + dt
+		if d.landed then
+			d.landed = d.landed + dt
+			local fade = d.landed / w.settle
+			d.part.Transparency = w.alpha + (1 - w.alpha) * fade
+			if fade >= 1 then spawnDrop(d, w, center, wind) end
+		else
+			local swirl = Vector3.zero
+			if w.sway > 0 then
+				swirl = Vector3.new(math.sin(now * 1.3 + d.phase), math.sin(now * 2.1 + d.phase * 3) * 0.3,
+					math.cos(now * 1.1 + d.phase * 2)) * w.sway
+			end
+			d.pos = d.pos + (d.vel + swirl) * dt
+			local flat = Vector3.new(d.pos.X - center.X, 0, d.pos.Z - center.Z).Magnitude
+			local hit = d.floor and d.pos.Y <= d.floor
+			if hit and w.settle then
+				d.landed, d.pos = 0, Vector3.new(d.pos.X, d.floor + 0.05, d.pos.Z)
+			elseif hit and w.splash and v.splash and d.normal then
+				splash(Vector3.new(d.pos.X, d.floor + 0.04, d.pos.Z), d.part.Color)
+				spawnDrop(d, w, center, wind)
+			elseif hit or d.age > d.life or flat > v.area * 2 then
+				spawnDrop(d, w, center, wind)
+			end
+			local cf
+			if w.streak then -- the long axis follows the direction of travel
+				cf = CFrame.lookAt(d.pos, d.pos + d.vel) * CFrame.Angles(math.rad(90), 0, 0)
+			elseif w.tumble and not d.landed then
+				cf = CFrame.new(d.pos) * CFrame.Angles(now * 2 + d.phase, d.phase, now * 1.4 + d.phase)
+			else
+				cf = CFrame.new(d.pos)
+			end
+			if w.blink then
+				d.part.Transparency = 1 - math.clamp(math.sin(now * 2 + d.phase * 5) * 1.5, 0, 1)
+			elseif w.glow then
+				d.part.Transparency = math.clamp(d.age / d.life, 0, 1) * (0.7 + 0.3 * math.sin(now * 14 + d.phase))
+			end
+			table.insert(parts, d.part)
+			table.insert(frames, cf)
+		end
+	end
+	if #parts > 0 then workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged) end
+
+	for _, s in ipairs(sky.splashes) do
+		s.age = s.age + dt
+		local t = math.min(s.age / 0.28, 1)
+		local width = 0.15 + t * 1.1
+		s.part.Size = Vector3.new(0.05, width, width)
+		s.part.CFrame = CFrame.new(s.pos) * CFrame.Angles(0, 0, math.rad(90))
+		s.part.Transparency = 0.6 + 0.4 * t
+	end
+
+	if w.bolts and v.lightning then
+		sky.nextBolt = sky.nextBolt - dt
+		if sky.nextBolt <= 0 then
+			sky.nextBolt = random:NextNumber(4, 13)
+			strike(center)
+		end
+	end
+	if sky.boltLife > 0 then
+		sky.boltLife = sky.boltLife - dt
+		if sky.boltLife <= 0 then clearBolt() end
+	end
+	sky.flash = math.max(sky.flash - dt * 3, 0)
+
+	if v.mood and w.mood then
+		local fx = own("ColorCorrectionEffect", Lighting)
+		local flicker = sky.flash * (math.sin(now * 45) > -0.3 and 0.45 or 0.1)
+		write(fx, "TintColor", w.mood[1])
+		write(fx, "Saturation", w.mood[2])
+		write(fx, "Contrast", w.mood[3] * 0.5)
+		write(fx, "Brightness", flicker)
+		local clouds = target("Clouds", terrain)
+		write(clouds, "Enabled", true)
+		write(clouds, "Cover", w.mood[4])
+		write(clouds, "Density", w.mood[4] * 0.6)
+	end
+end
+
 v.skyId = ""
 local refreshMaterial, refreshMapColor
 
 local weatherPop = K.pop("Weather")
-choice(weatherPop, "weather", "Weather Type", { "Snow", "Rain", "Ash", "Fireflies", "Embers" }, "Snow")
-slider(weatherPop, "amount", "Amount", 10, 500, 150)
-slider(weatherPop, "wind", "Wind", -30, 30, 0)
+choice(weatherPop, "weather", "Weather Type",
+	{ "Rain", "Storm", "Snow", "Blizzard", "Sandstorm", "Leaves", "Ash", "Embers", "Fireflies" }, "Rain")
+slider(weatherPop, "amount", "Intensity", 20, 400, 160)
+slider(weatherPop, "wind", "Wind", -40, 40, 6)
+slider(weatherPop, "area", "Area Size", 30, 120, 55)
+v.splash, v.lightning, v.mood = true, true, true
+ui.checkbox(weatherPop.content, "Splashes", true, function(on) v.splash = on end)
+ui.checkbox(weatherPop.content, "Lightning (Storm)", true, function(on) v.lightning = on end)
+ui.checkbox(weatherPop.content, "Sky Mood", true, function(on) v.mood = on end)
 local skyPop = K.pop("Sky")
 slider(skyPop, "stars", "Stars", 0, 5000, 3000)
 slider(skyPop, "sun", "Sun Size", 0, 60, 21)
@@ -837,26 +1060,7 @@ color(mapPop, "mapColor", "Map Color", rgb(132, 177, 168), function() if refresh
 K.finish(weatherPop)
 
 K.header("Sky and Weather")
-toggle("Weather", function()
-	local camera = workspace.CurrentCamera
-	local part = own("Part", camera)
-	part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, false, false, false
-	part.Transparency, part.Size = 1, Vector3.new(100, 1, 100)
-	part.CFrame = CFrame.new(camera.CFrame.Position + Vector3.new(0, 35, 0))
-	local e = part:FindFirstChildOfClass("ParticleEmitter") or Instance.new("ParticleEmitter", part)
-	local w = WEATHER[v.weather]
-	e.Texture = "rbxasset://textures/particles/" .. w[1] .. ".dds"
-	e.Size = NumberSequence.new(w[2])
-	e.Speed = NumberRange.new(w[3] * 0.8, w[3] * 1.2)
-	e.Lifetime = NumberRange.new(w[4])
-	e.Rate = v.amount * w[5]
-	e.Color = ColorSequence.new(w[6])
-	e.Squash = NumberSequence.new(w[7])
-	e.Orientation = w[7] > 0 and Enum.ParticleOrientation.VelocityParallel or Enum.ParticleOrientation.FacingCamera
-	e.EmissionDirection = Enum.NormalId.Bottom
-	e.LightEmission = 0.6
-	e.Acceleration = Vector3.new(v.wind, 0, 0)
-end, weatherPop)
+toggle("Weather", runWeather, weatherPop)
 toggle("Custom Sky", function()
 	local sky = target("Sky", Lighting)
 	write(sky, "StarCount", v.stars)
