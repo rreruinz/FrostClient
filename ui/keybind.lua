@@ -294,7 +294,7 @@ return function(ctx)
 		if not win.Visible then return end
 		local v = viewport()
 		local w, h = win.AbsoluteSize.X, win.AbsoluteSize.Y
-		local right, top = win.AbsolutePosition.X + w, win.AbsolutePosition.Y
+		local right, top = win.Position.X.Offset, win.Position.Y.Offset
 		local nx = math.clamp(right, math.min(w, v.X), v.X)
 		local ny = math.clamp(top, 0, math.max(0, v.Y - math.min(h, v.Y)))
 		if nx ~= right or ny ~= top then
@@ -308,8 +308,9 @@ return function(ctx)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragMouse = Vector2.new(input.Position.X, input.Position.Y)
-			dragRight = win.AbsolutePosition.X + win.AbsoluteSize.X
-			dragTop = win.AbsolutePosition.Y
+			-- read Position, not AbsolutePosition: the latter leaves out the top bar inset, so the panel jumped up
+			dragRight = win.Position.X.Offset
+			dragTop = win.Position.Y.Offset
 		end
 	end)
 	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
