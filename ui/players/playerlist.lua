@@ -6,8 +6,8 @@
 
 	Usage (the menu does this for you, see the patch notes):
 		local factory = loadstring(game:HttpGet(URL), "=playerlist")()
-		local list = factory({ Theme = Theme, Gui = gui })   -- both optional
-		list:Show()   list:Hide()   list:Toggle()   list:Unload()
+		local list = factory({ Theme = Theme, Gui = gui, OnClose = fn })   -- all optional
+		list:Show()   list:Hide()   list:Toggle()   list:Place(position, scale)   list:Unload()
 	  Theme = the menu's live Theme table (colors + Font / FontBold). Without it a built-in dark palette is used.
 	  Gui   = the menu's ScreenGui. When given, the window lives inside it, so the menu's theme switch and font
 	          switch recolor this window too, and unloading the menu removes it. Without it the window makes its own.
@@ -100,6 +100,39 @@ local function humanoidOf(plr)
 	return c and c:FindFirstChildOfClass("Humanoid") or nil
 end
 
+-- ====== ICONS (24x24 grid, rounded strokes) ======
+local function arc(cx, cy, r, from, to) -- degrees, clockwise from the right
+	local points, steps = {}, math.max(4, math.ceil(math.abs(to - from) / 15))
+	for i = 0, steps do
+		local a = math.rad(from + (to - from) * i / steps)
+		points[#points + 1] = cx + math.cos(a) * r
+		points[#points + 1] = cy + math.sin(a) * r
+	end
+	return points
+end
+
+local function box(x, y, w) -- small rounded square
+	return { x + 1.5, y, x + w - 1.5, y, x + w, y + 1.5, x + w, y + w - 1.5, x + w - 1.5, y + w, x + 1.5, y + w,
+		x, y + w - 1.5, x, y + 1.5, x + 1.5, y }
+end
+
+local EYE_TOP, EYE_BOTTOM = arc(12, 15.64, 10.64, 200, 340), arc(12, 8.36, 10.64, 20, 160)
+local ICONS = {
+	users = { arc(9, 8, 3.5, 0, 360), arc(9, 20, 6, 180, 360), arc(15.5, 8, 3.5, -75, 75), arc(15.5, 20, 6, 295, 360) },
+	user = { arc(12, 8, 4.5, 0, 360), arc(12, 22, 8, 180, 360) },
+	search = { arc(10.5, 10.5, 6.5, 0, 360), { 15.5, 15.5, 20.5, 20.5 } },
+	close = { { 6, 6, 18, 18 }, { 18, 6, 6, 18 } },
+	list = { { 9, 6, 20, 6 }, { 9, 12, 20, 12 }, { 9, 18, 20, 18 }, { 4, 6, 4.1, 6 }, { 4, 12, 4.1, 12 }, { 4, 18, 4.1, 18 } },
+	grid = { box(3, 3, 7), box(14, 3, 7), box(3, 14, 7), box(14, 14, 7) },
+	chevron = { { 6, 9, 12, 15, 18, 9 } },
+	teleport = { arc(12, 10, 7, 150, 390), { 5.94, 13.5, 12, 21.5, 18.06, 13.5 }, arc(12, 10, 2.5, 0, 360) },
+	spectate = { EYE_TOP, EYE_BOTTOM, arc(12, 12, 3, 0, 360) },
+	unspectate = { EYE_TOP, EYE_BOTTOM, arc(12, 12, 3, 0, 360), { 4, 4, 20, 20 } },
+	fling = { { 13, 2, 4, 14, 11, 14, 10, 22, 20, 10, 13, 10, 13, 2 } },
+	id = { { 9, 4, 7, 20 }, { 17, 4, 15, 20 }, { 4, 9, 20, 9 }, { 4, 15, 20, 15 } },
+	team = { { 5, 21, 5, 4, 18, 4, 15, 9, 18, 14, 5, 14 } },
+}
+
 return function(ctx)
 	ctx = type(ctx) == "table" and ctx or {}
 	local T = type(ctx.Theme) == "table" and ctx.Theme or DEFAULT_THEME
@@ -148,6 +181,42 @@ return function(ctx)
 		}, parent)
 	end
 
+	-- centered on (position); drawn at 4x then scaled down so edges stay smooth
+	local function icon(parent, name, size, color, position, z)
+		local holder = mk("Frame", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = position,
+			Size = UDim2.fromOffset(size, size), ZIndex = z or 1,
+		}, parent)
+		local art = mk("Frame", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(96, 96),
+		}, holder)
+		mk("UIScale", { Scale = size / 96 }, art)
+		local parts = {}
+		for _, p in ipairs(ICONS[name]) do
+			for i = 1, #p - 3, 2 do
+				local x1, y1, x2, y2 = p[i] * 4, p[i + 1] * 4, p[i + 2] * 4, p[i + 3] * 4
+				local dx, dy = x2 - x1, y2 - y1
+				local line = mk("Frame", {
+					BackgroundColor3 = color, AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+					Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 8, 8), Rotation = math.deg(math.atan2(dy, dx)),
+				}, art)
+				mk("UICorner", { CornerRadius = UDim.new(1, 0) }, line)
+				parts[#parts + 1] = line
+			end
+		end
+		return {
+			holder = holder,
+			color = function(c)
+				for _, part in ipairs(parts) do tw(part, { BackgroundColor3 = c }) end
+			end,
+			fade = function(t)
+				for _, part in ipairs(parts) do part.BackgroundTransparency = t end
+			end,
+		}
+	end
+
 	---------------------------------------------------------------- window
 	local win = mk("Frame", {
 		Name = "PlayerList", BackgroundColor3 = T.Background, AnchorPoint = Vector2.new(0.5, 0.5),
@@ -159,7 +228,9 @@ return function(ctx)
 	local winScale = mk("UIScale", { Scale = 1 }, win)
 
 	local shown = false
+	local placedScale = nil -- set by Place
 	local function fitScale()
+		if placedScale then return placedScale end
 		local cam = workspace.CurrentCamera
 		if not cam then return 1 end
 		local v = cam.ViewportSize
@@ -168,24 +239,21 @@ return function(ctx)
 
 	-- header: icon, title, count, close
 	local header = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), Active = true }, win)
-	local iconHead = mk("Frame", {
-		BackgroundColor3 = T.Muted, Position = UDim2.fromOffset(19, 14), Size = UDim2.fromOffset(7, 7),
+	local headTile = mk("Frame", {
+		BackgroundColor3 = T.SurfaceHi, Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(28, 28),
 	}, header)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, iconHead)
-	local iconBody = mk("Frame", {
-		BackgroundColor3 = T.Muted, Position = UDim2.fromOffset(16, 23), Size = UDim2.fromOffset(13, 7),
-	}, header)
-	mk("UICorner", { CornerRadius = UDim.new(0, 4) }, iconBody)
+	mk("UICorner", { CornerRadius = UDim.new(0, 8) }, headTile)
+	icon(headTile, "users", 18, T.Accent, UDim2.fromScale(0.5, 0.5))
 
 	local titleRow = mk("Frame", {
-		BackgroundTransparency = 1, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -90, 1, 0),
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -100, 1, 0),
 	}, header)
 	mk("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Center,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, titleRow)
 	local titleLbl = mk("TextLabel", {
-		BackgroundTransparency = 1, Text = "Frost", Font = T.FontBold, TextSize = 13, TextColor3 = T.Text,
+		BackgroundTransparency = 1, Text = "Frost Client", Font = T.FontBold, TextSize = 13, TextColor3 = T.Text,
 		AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 18), LayoutOrder = 1,
 	}, titleRow)
 	local subLbl = mk("TextLabel", {
@@ -201,12 +269,13 @@ return function(ctx)
 	stroke(countPill, T.Stroke, 0.2)
 
 	local closeBtn = mk("TextButton", {
-		Text = "\u{2715}", AutoButtonColor = false, BackgroundTransparency = 1, Font = T.FontBold, TextSize = 12,
+		Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Font = T.FontBold, TextSize = 12,
 		TextColor3 = T.Muted, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
 		Size = UDim2.fromOffset(28, 28),
 	}, header)
-	closeBtn.MouseEnter:Connect(function() tw(closeBtn, { TextColor3 = T.Text }) end)
-	closeBtn.MouseLeave:Connect(function() tw(closeBtn, { TextColor3 = T.Muted }) end)
+	local closeIcon = icon(closeBtn, "close", 16, T.Muted, UDim2.fromScale(0.5, 0.5))
+	closeBtn.MouseEnter:Connect(function() closeIcon.color(T.Text) end)
+	closeBtn.MouseLeave:Connect(function() closeIcon.color(T.Muted) end)
 
 	mk("Frame", {
 		BackgroundColor3 = T.Stroke, BackgroundTransparency = 0.5, Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 0, 1),
@@ -265,7 +334,8 @@ return function(ctx)
 		BackgroundColor3 = T.Surface, Size = UDim2.new(1, -116, 1, 0),
 	}, topBar)
 	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, search)
-	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, search)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 32), PaddingRight = UDim.new(0, 10) }, search)
+	icon(topBar, "search", 14, T.Muted, UDim2.fromOffset(17, 15), 3)
 	stroke(search, T.Stroke, 0.6)
 
 	local seg = mk("Frame", {
@@ -278,11 +348,15 @@ return function(ctx)
 	}, seg)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, segPill)
 	local segBtns = {}
+	local segIcons = {}
 	for i, name in ipairs({ "List", "Grid" }) do
 		segBtns[name] = mk("TextButton", {
 			Text = name, AutoButtonColor = false, BackgroundTransparency = 1, Font = T.FontBold, TextSize = 11,
 			TextColor3 = i == 1 and T.Text or T.Muted, Position = UDim2.fromScale((i - 1) * 0.5, 0), Size = UDim2.fromScale(0.5, 1), ZIndex = 2,
 		}, seg)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 14) }, segBtns[name])
+		segIcons[name] = icon(seg, name:lower(), 12, i == 1 and T.Accent or T.Muted,
+			UDim2.new((i - 1) * 0.5, 13, 0.5, 0), 3)
 	end
 
 	local function scroller()
@@ -291,7 +365,9 @@ return function(ctx)
 			CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
 			ScrollBarThickness = 3, ScrollBarImageColor3 = T.Stroke, ElasticBehavior = Enum.ElasticBehavior.Never,
 		}, leftCard)
-		mk("UIPadding", { PaddingRight = UDim.new(0, 6) }, s)
+		mk("UIPadding", {
+			PaddingTop = UDim.new(0, 1), PaddingBottom = UDim.new(0, 1), PaddingLeft = UDim.new(0, 1), PaddingRight = UDim.new(0, 6),
+		}, s)
 		return s
 	end
 	local listScroll, gridScroll = scroller(), scroller()
@@ -304,6 +380,8 @@ return function(ctx)
 	---------------------------------------------------------------- right card: placeholder + detail
 	local placeholder = label(rightCard, "Select a player", UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), T.FontBold, 12, T.Muted,
 		Enum.TextXAlignment.Center)
+	local emptyIcon = icon(rightCard, "user", 34, T.Muted, UDim2.new(0.5, 0, 0.5, -30))
+	emptyIcon.fade(0.3)
 
 	local detail = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, rightCard)
 	mk("UIPadding", {
@@ -322,17 +400,19 @@ return function(ctx)
 		BackgroundColor3 = T.SurfaceHi, Size = UDim2.fromOffset(64, 64),
 	}, top)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bigAvatar)
+	stroke(bigAvatar, T.Accent, 0.3)
 	local dName = label(top, "", UDim2.fromOffset(78, 14), UDim2.new(1, -78, 0, 18), T.FontBold, 14, T.Text)
 	local dUser = label(top, "", UDim2.fromOffset(78, 34), UDim2.new(1, -78, 0, 16), T.Font, 12, T.Muted)
 	divider(2)
 
-	local function infoRow(order, name)
+	local function infoRow(order, name, iconName)
 		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order }, detail)
-		label(r, name, UDim2.fromScale(0, 0), UDim2.new(0.4, 0, 1, 0), T.Font, 12, T.Muted)
+		icon(r, iconName, 13, T.Accent, UDim2.new(0, 7, 0.5, 0))
+		label(r, name, UDim2.fromOffset(20, 0), UDim2.new(0.4, -20, 1, 0), T.Font, 12, T.Muted)
 		return label(r, "", UDim2.fromScale(0.4, 0), UDim2.new(0.6, 0, 1, 0), T.FontBold, 12, T.Text, Enum.TextXAlignment.Right)
 	end
-	local dId = infoRow(3, "User ID")
-	local dTeam = infoRow(4, "Team")
+	local dId = infoRow(3, "User ID", "id")
+	local dTeam = infoRow(4, "Team", "team")
 	divider(5)
 
 	-- status dropdown (grows inline, same pattern as the menu's dropdowns)
@@ -348,8 +428,7 @@ return function(ctx)
 	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, stHead)
 	stroke(stHead, T.Stroke, 0.6)
 	local stValue = label(stHead, "None", UDim2.fromOffset(10, 0), UDim2.new(1, -34, 1, 0), T.Font, 12, T.Muted)
-	local stArrow = label(stHead, "\u{25BC}", UDim2.new(1, -28, 0, 0), UDim2.fromOffset(28, 28), T.Font, 8, T.Muted,
-		Enum.TextXAlignment.Center)
+	local stArrow = icon(stHead, "chevron", 14, T.Muted, UDim2.new(1, -16, 0.5, 0))
 	local stMenu = mk("Frame", {
 		BackgroundColor3 = T.Surface, Size = UDim2.new(1, 0, 0, 0), ClipsDescendants = true, Visible = false, LayoutOrder = 3,
 	}, statusWrap)
@@ -380,12 +459,23 @@ return function(ctx)
 		end)
 	end
 
-	local buttons = {}
+	local buttons, buttonArt = {}, {}
 	local function makeButton(text, order, onClick)
 		local b = mk("TextButton", {
-			Text = text, AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, Font = T.FontBold, TextSize = 12,
-			TextColor3 = T.Text, LayoutOrder = order,
+			Text = "", AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, LayoutOrder = order,
 		}, grid)
+		local content = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, b)
+		mk("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center,
+		}, content)
+		local art = icon(content, text:lower(), 13, T.Accent, UDim2.new())
+		art.holder.LayoutOrder = 1
+		local caption = mk("TextLabel", {
+			BackgroundTransparency = 1, Text = text, Font = T.FontBold, TextSize = 12, TextColor3 = T.Text,
+			AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 16), LayoutOrder = 2,
+		}, content)
+		buttonArt[text] = { icon = art, caption = caption }
 		mk("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
 		b.MouseEnter:Connect(function()
 			if not b:GetAttribute("Off") then tw(b, { BackgroundColor3 = T.Stroke }) end
@@ -458,6 +548,9 @@ return function(ctx)
 		local c = baseColor(e)
 		tw(e.row, { BackgroundColor3 = c })
 		tw(e.tile, { BackgroundColor3 = c })
+		local outline = selectedId == e.id and 0.35 or 1
+		tw(e.rowStroke, { Transparency = outline })
+		tw(e.tileStroke, { Transparency = outline })
 		paintBadge(e.rowBadge, e.rowBadgeStroke, e)
 		paintBadge(e.tileBadge, e.tileBadgeStroke, e)
 	end
@@ -488,7 +581,7 @@ return function(ctx)
 		menuOpen = open
 		if open then stMenu.Visible = true end
 		tw(stMenu, { Size = UDim2.new(1, 0, 0, open and (#STATUSES * 26 + 6 + 2) or 0) }, 0.2, Enum.EasingStyle.Quint)
-		stArrow.Text = open and "\u{25B2}" or "\u{25BC}"
+		tw(stArrow.holder, { Rotation = open and 180 or 0 }, 0.2)
 		if not open then
 			task.delay(0.21, function()
 				if not menuOpen and stMenu.Parent then stMenu.Visible = false end
@@ -505,7 +598,8 @@ return function(ctx)
 		for name, b in pairs(buttons) do
 			local off = isSelf and name ~= "Unspectate"
 			b:SetAttribute("Off", off)
-			b.TextTransparency = off and 0.6 or 0
+			buttonArt[name].caption.TextTransparency = off and 0.6 or 0
+			buttonArt[name].icon.fade(off and 0.6 or 0)
 		end
 		stHead:SetAttribute("Off", isSelf)
 		stValue.TextTransparency = isSelf and 0.6 or 0
@@ -534,10 +628,10 @@ return function(ctx)
 		if e then
 			paintEntry(e)
 			fillDetail(e)
-			detail.Visible, placeholder.Visible = true, false
+			detail.Visible, placeholder.Visible, emptyIcon.holder.Visible = true, false, false
 		else
 			selectedId = nil
-			detail.Visible, placeholder.Visible = false, true
+			detail.Visible, placeholder.Visible, emptyIcon.holder.Visible = false, true, true
 		end
 	end
 
@@ -676,7 +770,7 @@ return function(ctx)
 		label(row, e.display, UDim2.fromOffset(50, 6), UDim2.new(1, -140, 0, 16), T.FontBold, 12, T.Text)
 		label(row, "@" .. e.user, UDim2.fromOffset(50, 23), UDim2.new(1, -140, 0, 14), T.Font, 11, T.Muted)
 		e.rowBadge, e.rowBadgeStroke = makeBadge(row, Vector2.new(1, 0.5), UDim2.new(1, -10, 0.5, 0))
-		e.row = row
+		e.row, e.rowStroke = row, stroke(row, T.Accent, 1)
 		loadThumb(e.id, av)
 
 		-- grid tile
@@ -692,7 +786,7 @@ return function(ctx)
 		label(tile, e.display, UDim2.fromOffset(6, 72), UDim2.new(1, -12, 0, 16), T.FontBold, 11, T.Text, Enum.TextXAlignment.Center)
 		label(tile, "@" .. e.user, UDim2.fromOffset(6, 88), UDim2.new(1, -12, 0, 14), T.Font, 10, T.Muted, Enum.TextXAlignment.Center)
 		e.tileBadge, e.tileBadgeStroke = makeBadge(tile, Vector2.new(0.5, 1), UDim2.new(0.5, 0, 1, -8))
-		e.tile = tile
+		e.tile, e.tileStroke = tile, stroke(tile, T.Accent, 1)
 		loadThumb(e.id, tav)
 
 		for _, pair in ipairs({ { row, "row" }, { tile, "tile" } }) do
@@ -751,7 +845,10 @@ return function(ctx)
 		mode = m
 		listScroll.Visible, gridScroll.Visible = m == "List", m == "Grid"
 		tw(segPill, { Position = m == "List" and UDim2.fromOffset(3, 3) or UDim2.new(0.5, 1, 0, 3) }, 0.2, Enum.EasingStyle.Quint)
-		for name, b in pairs(segBtns) do tw(b, { TextColor3 = name == m and T.Text or T.Muted }) end
+		for name, b in pairs(segBtns) do
+			tw(b, { TextColor3 = name == m and T.Text or T.Muted })
+			segIcons[name].color(name == m and T.Accent or T.Muted)
+		end
 	end
 	segBtns.List.MouseButton1Click:Connect(function() click() setMode("List") end)
 	segBtns.Grid.MouseButton1Click:Connect(function() click() setMode("Grid") end)
@@ -777,6 +874,13 @@ return function(ctx)
 		task.delay(0.15, function()
 			if not shown and win.Parent then win.Visible = false end
 		end)
+	end
+
+	-- position, and a fixed scale (nil = fit the screen)
+	function api:Place(position, scale)
+		if not running then return end
+		win.Position, placedScale = position, scale
+		if shown then winScale.Scale = fitScale() end
 	end
 
 	function api:Toggle()
@@ -813,6 +917,7 @@ return function(ctx)
 	closeBtn.MouseButton1Click:Connect(function()
 		click()
 		api:Hide()
+		if type(ctx.OnClose) == "function" then ctx.OnClose() end
 	end)
 	conns[#conns + 1] = workspace.CurrentCamera and workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
 		if shown then winScale.Scale = fitScale() end
