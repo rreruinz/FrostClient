@@ -85,9 +85,11 @@ return function(ctx)
 	local shown = false
 
 	local bar = mk("Frame", {
-		Name = "TopBar", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = HIDDEN,
+		Name = "TopBar", BackgroundColor3 = T.Sidebar, AnchorPoint = Vector2.new(0.5, 0), Position = HIDDEN,
 		Size = UDim2.fromOffset(width, HEIGHT), Visible = false, ZIndex = 8, Active = true,
 	}, gui)
+	round(bar, 12)
+	mk("UIStroke", { Color = T.Stroke, Transparency = 0.3 }, bar)
 
 	local buttons = {}
 	for i, item in ipairs(ctx.Items) do
