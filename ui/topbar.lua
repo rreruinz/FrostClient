@@ -77,6 +77,19 @@ function ICONS.users(art, color) -- two filled silhouettes
 	return parts
 end
 
+function ICONS.keyboard(art, color) -- keyboard outline, a row of keys and a space bar
+	local parts = {}
+	parts[#parts + 1] = shape(art, color, 48, 27.5, 80, 7, 3)
+	parts[#parts + 1] = shape(art, color, 48, 68.5, 80, 7, 3)
+	parts[#parts + 1] = shape(art, color, 11.5, 48, 7, 48, 3)
+	parts[#parts + 1] = shape(art, color, 84.5, 48, 7, 48, 3)
+	for i = 0, 3 do
+		parts[#parts + 1] = shape(art, color, 26 + i * 15, 40, 9, 9, 2)
+	end
+	parts[#parts + 1] = shape(art, color, 48, 57, 36, 8, 2)
+	return parts
+end
+
 return function(ctx)
 	local T, gui = ctx.Theme, ctx.Gui
 	local WIDTH_PER_ITEM, HEIGHT = 46, 44
