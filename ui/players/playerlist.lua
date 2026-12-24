@@ -38,7 +38,7 @@ local FLING_MAX = 3 -- seconds before a fling gives up
 local FLING_DONE_SPEED = 150 -- studs/s: once the target moves this fast the fling counts as done
 
 -- BEGIN PURE
-local STATUSES = { "Target", "Friendly" }
+local STATUSES = { "Neutral", "Target", "Friendly" }
 
 local function trim(s)
 	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -642,13 +642,13 @@ return function(ctx)
 	for i, st in ipairs(STATUSES) do
 		local item = mk("TextButton", {
 			Text = st, AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, BackgroundTransparency = 1,
-			Font = T.FontBold, TextSize = 12, TextColor3 = STATUS_COLOR[st], TextXAlignment = Enum.TextXAlignment.Left,
+			Font = T.FontBold, TextSize = 12, TextColor3 = STATUS_COLOR[st] or T.Muted, TextXAlignment = Enum.TextXAlignment.Left,
 			Size = UDim2.new(1, 0, 0, 24), LayoutOrder = i,
 		}, stMenu)
 		mk("UICorner", { CornerRadius = UDim.new(0, 5) }, item)
 		local inset = mk("UIPadding", { PaddingLeft = UDim.new(0, 22) }, item)
 		local d = mk("Frame", {
-			BackgroundColor3 = STATUS_COLOR[st], AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -16, 0.5, 0),
+			BackgroundColor3 = STATUS_COLOR[st] or T.Muted, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -16, 0.5, 0),
 			Size = UDim2.fromOffset(8, 8),
 		}, item)
 		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, d)
@@ -665,8 +665,8 @@ return function(ctx)
 			click()
 			local e = selectedId and entries[selectedId]
 			if e and e.plr ~= player then
-				-- picking the current status again clears it
-				statusOf[e.id] = statusOf[e.id] ~= st and st or nil
+				-- neutral is stored as no status
+				statusOf[e.id] = st ~= "Neutral" and st or nil
 				showStatus(statusOf[e.id])
 				paintEntry(e)
 				pop(e.badgePop, 0.5)
