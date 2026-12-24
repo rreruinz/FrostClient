@@ -1,17 +1,19 @@
 --[[
 	Frost Client - ui/watermark.lua
-	A small card just above the menu:   Frost Client                        username
+	A small draggable card:             Frost Client                        username
 	                                    FPS  |  ping  |  session time  |  server location
 	Usage:
 		local mark = factory({ Theme = Theme, Gui = gui })
 		mark:Show(interactive)   mark:Hide()   mark:IsVisible()   mark:Unload()
-	Show(true) follows the menu; Show(false) leaves it where it is (menu hidden).
+	It starts just above the menu and follows it until you drag it; then it stays where you put it.
+	Show(true) lets it be dragged; Show(false) keeps it in place (menu hidden).
 	Server location: the "ServerRegion" attribute on ReplicatedStorage if a server script sets it, otherwise a
-	lookup of the server's address if the client log has it, otherwise "Unknown".
+	lookup of the server's address if the client log has it, otherwise that part of the card is left out.
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
 local Stats = game:GetService("Stats")
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -47,7 +49,8 @@ end
 return function(ctx)
 	ctx = type(ctx) == "table" and ctx or {}
 	local T = type(ctx.Theme) == "table" and ctx.Theme or DEFAULT_THEME
-	local running, following = true, true
+	local running, interactive = true, true
+	local moved, hasLocation = false, false
 	local conns = {}
 
 	-- replace an earlier copy
@@ -64,7 +67,7 @@ return function(ctx)
 
 	local win = mk("Frame", {
 		Name = "Watermark", BackgroundColor3 = T.Background, AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 0, 74), Size = UDim2.fromOffset(300, 62),
+		Position = UDim2.fromOffset(400, 74), Active = true, Size = UDim2.fromOffset(300, 62),
 		Visible = false, ZIndex = 6,
 	}, gui)
 	round(win, 10)
@@ -142,6 +145,10 @@ return function(ctx)
 		local x = PAD
 		for _, key in ipairs({ "fps", "ping", "time", "location" }) do
 			local s = stats[key]
+			local used = key ~= "location" or hasLocation
+			s.icon.Visible, s.value.Visible = used, used
+			if s.divider then s.divider.Visible = used end
+			if not used then continue end
 			if s.divider then
 				place(s.divider, x + 8, 2)
 				x = x + 17
@@ -175,8 +182,9 @@ return function(ctx)
 		layout()
 	end
 
-	-- centred just above the menu, moving with it
+	-- default spot: centred just above the menu
 	local function follow()
+		if moved then return end
 		local menu = gui:FindFirstChild("Main")
 		if not menu or not menu.Visible then return end
 		local at = menu.AbsolutePosition - gui.AbsolutePosition
@@ -187,7 +195,7 @@ return function(ctx)
 
 	conns[#conns + 1] = RunService.RenderStepped:Connect(function()
 		frames = frames + 1
-		if following and win.Visible then follow() end
+		if interactive and win.Visible then follow() end
 		local passed = os.clock() - since
 		if passed < 0.5 then return end
 		local fps = math.floor(frames / passed + 0.5)
@@ -222,7 +230,38 @@ return function(ctx)
 				end
 			end
 		end
-		if running then stats.location.value.Text = where or "Unknown" end
+		if running and where then
+			stats.location.value.Text, hasLocation = where, true
+		end
+	end)
+
+	---------------------------------------------------------------- dragging
+	local dragging, startMouse, startPos = false, nil, nil
+	local function isPress(input)
+		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+	end
+	win.InputBegan:Connect(function(input)
+		if interactive and isPress(input) then
+			dragging, startMouse, startPos = true, input.Position, win.Position
+		end
+	end)
+	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local v, size, d = cam.ViewportSize, win.AbsoluteSize, input.Position - startMouse
+		if d.Magnitude == 0 then return end
+		moved = true
+		-- the card is anchored at its bottom centre
+		local x = math.clamp(startPos.X.Offset + d.X, size.X / 2, math.max(size.X / 2, v.X - size.X / 2))
+		local y = math.clamp(startPos.Y.Offset + d.Y, size.Y, math.max(size.Y, v.Y))
+		win.Position = UDim2.fromOffset(x, y)
+	end)
+	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
+		if isPress(input) then dragging = false end
 	end)
 
 	---------------------------------------------------------------- api
@@ -230,16 +269,19 @@ return function(ctx)
 
 	function api:Show(isInteractive)
 		if not running then return end
-		following = isInteractive ~= false
+		interactive = isInteractive ~= false
+		win.Active = interactive
+		if not interactive then dragging = false end
 		if not win.Visible then
 			win.Visible = true
 			refresh()
 		end
-		if following then follow() end
+		if interactive then follow() end
 	end
 
 	function api:Hide()
 		if not running then return end
+		dragging = false
 		win.Visible = false
 	end
 
