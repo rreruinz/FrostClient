@@ -1,16 +1,18 @@
 --[[
 	Frost Client - tabs/combat/combat1.lua  (left panel of the Combat tab)
-	Aim assist, ported to the menu's own ui.* components so it inherits the Frost look, animations,
-	theme switching, config save/load and unload handling.
+	Aim assist in ONE panel. Rows have a gear that opens a pop-out with that feature's options, so the page
+	barely scrolls. The aim loop and the FOV circle only run while the menu is HIDDEN.
 
 	Loaded by the menu as: chunk(ui, page, panel) -> returns function(ui, page, panel)
-	Dropped relative to the standalone script: mouse side-button keybinds (Frost's key capture only
-	accepts keyboard keys and MouseButton1-3).
+	Dropped relative to the standalone script: mouse side-button keybinds (Frost's key capture only accepts
+	keyboard keys and MouseButton1-3).
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
 
 local player = Players.LocalPlayer
 
@@ -46,6 +48,18 @@ local function optional(name)
 	return nil
 end
 
+local function tw(obj, props, time, style)
+	TweenService:Create(obj, TweenInfo.new(time or 0.16, style or Enum.EasingStyle.Quad), props):Play()
+end
+
+local function mk(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	if o:IsA("GuiObject") and props.BorderSizePixel == nil then o.BorderSizePixel = 0 end
+	o.Parent = parent
+	return o
+end
+
 return function(ui, page, panel)
 	local running = true
 	local held = false -- set by the keybind's onHold
@@ -53,6 +67,10 @@ return function(ui, page, panel)
 	local target, lockPlr = nil, nil
 	local resX, resY = 0, 0
 	local conns = {}
+	local mainFrame, menuGui -- the menu's "Main" window frame and ScreenGui, found below
+
+	-- the menu counts as hidden once its window is not visible (set false 0.16 s after Insert)
+	local function uiHidden() return not (mainFrame and mainFrame.Visible) end
 
 	local moveRel = optional("mousemoverel")
 	if not moveRel then
@@ -309,7 +327,8 @@ return function(ui, page, panel)
 
 	local function step(dt)
 		if not running then return end
-		armed = S.Enabled and (currentMode() ~= "Hold" or held)
+		-- nothing happens while the menu is on screen
+		armed = S.Enabled and uiHidden() and (currentMode() ~= "Hold" or held)
 		if not armed then
 			if target ~= nil or lockPlr ~= nil then resetLock() end
 			return
@@ -371,7 +390,7 @@ return function(ui, page, panel)
 	-- right after the game's camera script, so this is the last word on the camera
 	RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, step)
 
-	---------------------------------------------------------------- FOV circle (own ScreenGui: shows with the menu hidden)
+	---------------------------------------------------------------- FOV circle (own ScreenGui)
 	local fovGui = Instance.new("ScreenGui")
 	fovGui.Name = "FrostAimFov"
 	fovGui.ResetOnSpawn = false
@@ -383,28 +402,17 @@ return function(ui, page, panel)
 	if gethuiFn then okH, hui = pcall(gethuiFn) end
 	fovGui.Parent = (okH and typeof(hui) == "Instance") and hui or player:WaitForChild("PlayerGui")
 
-	local fov = Instance.new("Frame")
-	fov.Name = "AimFov"
-	fov.AnchorPoint = Vector2.new(0.5, 0.5)
-	fov.BackgroundTransparency = 1
-	fov.BorderSizePixel = 0
-	fov.Size = UDim2.fromOffset(0, 0)
-	fov.Visible = false
-	fov.Active = false
-	fov.ZIndex = 60
-	fov.Parent = fovGui
-	local fovCorner = Instance.new("UICorner")
-	fovCorner.CornerRadius = UDim.new(1, 0)
-	fovCorner.Parent = fov
-	local fovLine = Instance.new("UIStroke")
-	fovLine.Thickness = 1
-	fovLine.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	fovLine.Parent = fov
+	local fov = mk("Frame", {
+		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(0, 0), Visible = false, Active = false, ZIndex = 60,
+	}, fovGui)
+	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, fov)
+	local fovLine = mk("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, fov)
 
 	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
 		if not running then return end
 		local cam = workspace.CurrentCamera
-		if not (S.ShowFov and S.Enabled and cam) then
+		if not (S.ShowFov and S.Enabled and uiHidden() and cam) then
 			fov.Visible = false
 			return
 		end
@@ -417,74 +425,6 @@ return function(ui, page, panel)
 		fov.BackgroundTransparency = 1 - S.FovFill / 100 -- 0 = no fill, 100 = solid
 		fov.Visible = true
 	end)
-
-	---------------------------------------------------------------- UI
-	local function set(key)
-		return function(v) S[key] = v end
-	end
-	local function section(title) -- an extra panel stacked in this tab's left column
-		return ui.panel({ frame = page.frame, columns = page.columns }, 1, title)
-	end
-
-	local main = ui.panel(page, 1, "Aim Assist") -- the existing empty panel, retitled
-	ui.checkbox(main, "Aim Assist", false, function(on)
-		S.Enabled = on
-		if not on then resetLock() end
-	end, {
-		key = Enum.UserInputType.MouseButton2, mode = "Hold",
-		onHold = function(down) held = down end,
-	})
-	for _, d in ipairs(main:GetDescendants()) do
-		if d:IsA("TextButton") and d.Text:match("%s(%a+)$") then
-			local m = d.Text:match("(%a+)$")
-			if m == "Hold" or m == "Toggle" or m == "Always" then
-				chip = d
-				break
-			end
-		end
-	end
-	if not chip then warn("[Frost aim] keybind chip not found; assuming Hold mode.") end
-
-	ui.checkbox(main, "Require Tool", false, set("RequireTool"))
-	ui.checkbox(main, "Sticky Target", false, function(on)
-		S.Sticky = on
-		if not on then lockPlr = nil end
-	end)
-	ui.dropdown(main, "Aim Method", { "Camera", "Mouse" }, "Camera", set("AimMethod"))
-	ui.dropdown(main, "Aim Part",
-		{ "Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Closest", "Randomized" }, "Head",
-		set("AimPart"))
-	ui.dropdown(main, "Target By", { "Closest to Cursor", "Distance", "Health" }, "Closest to Cursor",
-		set("TargetBy"))
-	ui.dropdown(main, "Crosshair", { "Auto", "Cursor", "Center" }, "Auto", set("CrosshairMode"))
-
-	local fovPanel = section("FOV")
-	ui.checkbox(fovPanel, "Show FOV", false, set("ShowFov"))
-	ui.slider(fovPanel, "Radius", 10, 800, S.FovPx, set("FovPx"))
-	ui.colorPicker(fovPanel, "Outline Color", S.FovColor, set("FovColor"))
-	ui.slider(fovPanel, "Outline Transparency", 0, 100, S.FovTransparency, set("FovTransparency"))
-	ui.colorPicker(fovPanel, "Fill Color", S.FovFillColor, set("FovFillColor"))
-	ui.slider(fovPanel, "Fill", 0, 100, S.FovFill, set("FovFill"))
-
-	local checks = section("Checks")
-	ui.checkbox(checks, "Visible Check", false, set("VisibleCheck"))
-	ui.checkbox(checks, "Team Check", false, set("TeamCheck"))
-	ui.checkbox(checks, "Forcefield Check", false, set("ForceFieldCheck"))
-	ui.checkbox(checks, "Knocked Check (Zee Hood)", false, set("KnockedCheck"))
-	ui.checkbox(checks, "Health Check", false, set("HealthCheck"))
-	ui.slider(checks, "Min Health", 0, 100, S.MinHealth, set("MinHealth"))
-
-	local tuning = section("Tuning")
-	ui.checkbox(tuning, "Prediction X-Axis", false, set("PredXOn"))
-	ui.slider(tuning, "Prediction X Amount", 1, 20, S.PredX, set("PredX"))
-	ui.checkbox(tuning, "Prediction Y-Axis", false, set("PredYOn"))
-	ui.slider(tuning, "Prediction Y Amount", 1, 20, S.PredY, set("PredY"))
-	ui.checkbox(tuning, "Smoothness X-Axis", false, set("SmoothXOn"))
-	ui.slider(tuning, "Smoothness X Amount", 1, 20, S.SmoothX, set("SmoothX"))
-	ui.checkbox(tuning, "Smoothness Y-Axis", false, set("SmoothYOn"))
-	ui.slider(tuning, "Smoothness Y Amount", 1, 20, S.SmoothY, set("SmoothY"))
-	ui.slider(tuning, "Min Distance", 0, 5000, S.MinDist, set("MinDist"))
-	ui.slider(tuning, "Max Distance", 0, 5000, S.MaxDist, set("MaxDist"))
 
 	---------------------------------------------------------------- unload
 	-- the menu has no unload hook for panel files: clean up when its ScreenGui is destroyed
@@ -500,10 +440,334 @@ return function(ui, page, panel)
 		if env and env.FROST_AIM_UNLOAD == cleanup then env.FROST_AIM_UNLOAD = nil end
 	end
 	if env then env.FROST_AIM_UNLOAD = cleanup end
-	local menuGui = main:FindFirstAncestorOfClass("ScreenGui")
-	if menuGui then
-		conns[#conns + 1] = menuGui.Destroying:Connect(cleanup)
-	else
-		warn("[Frost aim] menu ScreenGui not found: the aim loop will not stop on Unload UI.")
+
+	---------------------------------------------------------------- UI
+	local function set(key)
+		return function(v) S[key] = v end
 	end
+
+	local main = ui.panel(page, 1, "Aim Assist") -- the existing empty panel, retitled: the ONE background
+	menuGui = main:FindFirstAncestorOfClass("ScreenGui")
+	mainFrame = main:FindFirstAncestor("Main") or (menuGui and menuGui:FindFirstChild("Main"))
+	if not mainFrame then
+		warn("[Frost aim] menu window frame not found: gear pop-outs and hide-gating need it. Aim disabled.")
+		cleanup()
+		return
+	end
+	conns[#conns + 1] = menuGui.Destroying:Connect(cleanup)
+	local mainScale = mainFrame:FindFirstChildOfClass("UIScale") or { Scale = 1 }
+
+	-- colors are sampled from the menu itself, so theme / font switching keeps working on everything built here
+	local title = main:FindFirstChildOfClass("TextLabel")
+	local mainStroke = mainFrame:FindFirstChildOfClass("UIStroke")
+	local Pal = {
+		Sidebar = main.BackgroundColor3,
+		Background = mainFrame.BackgroundColor3,
+		Stroke = mainStroke and mainStroke.Color or Color3.fromRGB(56, 65, 80),
+		Muted = title and title.TextColor3 or Color3.fromRGB(139, 149, 165),
+		Font = title and title.Font or Enum.Font.Gotham,
+	}
+	Pal.Text, Pal.SurfaceHi = Pal.Muted, Pal.Stroke -- replaced from a real dropdown below
+	local mainId = main:GetAttribute("Id") or (page.frame.Name .. "/Aim Assist")
+	local baseOrder = title and title.LayoutOrder or 0
+
+	local clickSnd = SoundService:FindFirstChild("FrostClick")
+	local function click()
+		if clickSnd then SoundService:PlayLocalSound(clickSnd) end
+	end
+
+	-------- pop-outs: a dimmed layer over the window with a card that grows out of its gear
+	local POP_W, POP_MAXH = 236, 440
+	local openPop = nil
+	local pops = {}
+
+	local function newPop(titleText)
+		local pop = { isOpen = false }
+		local catcher = mk("TextButton", {
+			Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.fromRGB(10, 13, 18),
+			BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 30, Visible = false, Active = true,
+		}, mainFrame)
+		mk("UICorner", { CornerRadius = UDim.new(0, 10) }, catcher)
+		local card = mk("Frame", {
+			BackgroundColor3 = Pal.Sidebar, AnchorPoint = Vector2.new(1, 0), ClipsDescendants = true, Active = true,
+			Size = UDim2.fromOffset(POP_W, 60),
+		}, catcher)
+		mk("UICorner", { CornerRadius = UDim.new(0, 10) }, card)
+		mk("UIStroke", { Color = Pal.Stroke }, card)
+		local popScale = mk("UIScale", { Scale = 1 }, card)
+		local scroll = mk("ScrollingFrame", {
+			BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+			ScrollBarThickness = 2, ScrollBarImageColor3 = Pal.Stroke,
+		}, card)
+		local content = mk("Frame", {
+			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		}, scroll)
+		content:SetAttribute("Id", page.frame.Name .. "/" .. titleText)
+		local layout = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+		mk("UIPadding", {
+			PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+			PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+		}, content)
+		mk("TextLabel", {
+			Text = titleText, Font = Pal.Font, TextSize = 12, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 0,
+		}, content)
+
+		local function place()
+			if not pop.anchor then return end
+			local ms = mainScale.Scale
+			local a = (pop.anchor.AbsolutePosition - mainFrame.AbsolutePosition) / ms
+			local sz = pop.anchor.AbsoluteSize / ms
+			local mw, mh = mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset
+			local right = math.clamp(a.X + sz.X, POP_W + 6, mw - 6)
+			local top = a.Y + sz.Y + 4
+			local h = card.Size.Y.Offset
+			if top + h > mh - 6 then top = math.max(6, mh - 6 - h) end
+			card.Position = UDim2.fromOffset(right, top)
+		end
+		local function fit() -- height follows the content, capped (then it scrolls)
+			local eff = card.AbsoluteSize.X / POP_W
+			if eff <= 0 then return end
+			card.Size = UDim2.fromOffset(POP_W, math.clamp(layout.AbsoluteContentSize.Y / eff + 20, 40, POP_MAXH))
+			place()
+		end
+		layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+			if pop.isOpen then fit() end
+		end)
+
+		function pop.open(anchor)
+			if openPop and openPop ~= pop then openPop.close() end
+			openPop = pop
+			pop.anchor, pop.isOpen = anchor, true
+			catcher.Visible = true
+			catcher.BackgroundTransparency = 1
+			tw(catcher, { BackgroundTransparency = 0.55 }, 0.2)
+			popScale.Scale = 0.7
+			tw(popScale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
+			fit()
+			task.spawn(function() -- layout sizes are only valid a frame after showing
+				RunService.RenderStepped:Wait()
+				if pop.isOpen then fit() end
+			end)
+			if pop.gear then
+				pop.gear.open = true
+				pop.gear.refresh()
+			end
+		end
+		function pop.close()
+			if not pop.isOpen then return end
+			pop.isOpen = false
+			if openPop == pop then openPop = nil end
+			tw(catcher, { BackgroundTransparency = 1 }, 0.16)
+			tw(popScale, { Scale = 0.8 }, 0.16)
+			task.delay(0.17, function()
+				if not pop.isOpen then catcher.Visible = false end
+			end)
+			if pop.gear then
+				pop.gear.open = false
+				pop.gear.refresh()
+			end
+		end
+		function pop.toggle(anchor)
+			click()
+			if pop.isOpen then pop.close() else pop.open(anchor) end
+		end
+		catcher.MouseButton1Click:Connect(pop.close)
+		catcher.MouseButton2Click:Connect(pop.close)
+
+		pop.content = content
+		pops[#pops + 1] = pop
+		return pop
+	end
+
+	conns[#conns + 1] = mainFrame:GetPropertyChangedSignal("Visible"):Connect(function()
+		if not mainFrame.Visible and openPop then openPop.close() end
+	end)
+
+	-------- pop-out contents (built once; the menu's own controls, so config save/load covers them)
+	local aimPop = newPop("Aim Options")
+	ui.checkbox(aimPop.content, "Require Tool", false, set("RequireTool"))
+	ui.checkbox(aimPop.content, "Sticky Target", false, function(on)
+		S.Sticky = on
+		if not on then lockPlr = nil end
+	end)
+	ui.dropdown(aimPop.content, "Aim Method", { "Camera", "Mouse" }, "Camera", set("AimMethod"))
+	ui.dropdown(aimPop.content, "Target By", { "Closest to Cursor", "Distance", "Health" }, "Closest to Cursor",
+		set("TargetBy"))
+	ui.dropdown(aimPop.content, "Crosshair", { "Auto", "Cursor", "Center" }, "Auto", set("CrosshairMode"))
+	ui.dropdown(aimPop.content, "Aim Part",
+		{ "Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Closest", "Randomized" }, "Head",
+		set("AimPart"))
+
+	-- real Text / SurfaceHi colors, read from a dropdown the menu just made
+	for _, d in ipairs(aimPop.content:GetDescendants()) do
+		if d:IsA("TextButton") and d.BackgroundTransparency == 0 then
+			local current = d:FindFirstChildWhichIsA("TextLabel")
+			if current then
+				Pal.Text, Pal.SurfaceHi = current.TextColor3, d.BackgroundColor3
+				break
+			end
+		end
+	end
+
+	local fovPop = newPop("FOV Options")
+	ui.slider(fovPop.content, "Radius", 10, 800, S.FovPx, set("FovPx"))
+	ui.colorPicker(fovPop.content, "Outline Color", S.FovColor, set("FovColor"))
+	ui.slider(fovPop.content, "Outline Transparency", 0, 100, S.FovTransparency, set("FovTransparency"))
+	ui.colorPicker(fovPop.content, "Fill Color", S.FovFillColor, set("FovFillColor"))
+	ui.slider(fovPop.content, "Fill", 0, 100, S.FovFill, set("FovFill"))
+
+	local healthPop = newPop("Health Check")
+	ui.slider(healthPop.content, "Min Health", 0, 100, S.MinHealth, set("MinHealth"))
+
+	local predPop = newPop("Prediction")
+	ui.checkbox(predPop.content, "Prediction X-Axis", false, set("PredXOn"))
+	ui.slider(predPop.content, "X Amount", 1, 20, S.PredX, set("PredX"))
+	ui.checkbox(predPop.content, "Prediction Y-Axis", false, set("PredYOn"))
+	ui.slider(predPop.content, "Y Amount", 1, 20, S.PredY, set("PredY"))
+
+	local smoothPop = newPop("Smoothness")
+	ui.checkbox(smoothPop.content, "Smoothness X-Axis", false, set("SmoothXOn"))
+	ui.slider(smoothPop.content, "X Amount", 1, 20, S.SmoothX, set("SmoothX"))
+	ui.checkbox(smoothPop.content, "Smoothness Y-Axis", false, set("SmoothYOn"))
+	ui.slider(smoothPop.content, "Y Amount", 1, 20, S.SmoothY, set("SmoothY"))
+
+	local distPop = newPop("Distance")
+	ui.slider(distPop.content, "Min Distance", 0, 5000, S.MinDist, set("MinDist"))
+	ui.slider(distPop.content, "Max Distance", 0, 5000, S.MaxDist, set("MaxDist"))
+
+	-------- the gear: four bars, a disc and a hole, drawn so it themes and rotates like the menu's icons
+	local function buildGear(parent)
+		local g = { hover = false, open = false }
+		local btn = mk("TextButton", {
+			Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(22, 22),
+		}, parent)
+		local art = mk("Frame", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(16, 16),
+		}, btn)
+		local parts = {}
+		for i = 0, 3 do
+			local bar = mk("Frame", {
+				BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(16, 3), Rotation = i * 45,
+			}, art)
+			mk("UICorner", { CornerRadius = UDim.new(0, 1) }, bar)
+			parts[#parts + 1] = bar
+		end
+		local disc = mk("Frame", {
+			BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(11, 11),
+		}, art)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, disc)
+		parts[#parts + 1] = disc
+		local hole = mk("Frame", {
+			BackgroundColor3 = Pal.Sidebar, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(4, 4),
+		}, art)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, hole)
+
+		function g.refresh()
+			local lit = g.hover or g.open
+			for _, p in ipairs(parts) do tw(p, { BackgroundColor3 = lit and Pal.Text or Pal.Muted }, 0.15) end
+			tw(art, { Rotation = g.open and 45 or (g.hover and 30 or 0) }, 0.3, Enum.EasingStyle.Back)
+		end
+		btn.MouseEnter:Connect(function()
+			g.hover = true
+			g.refresh()
+		end)
+		btn.MouseLeave:Connect(function()
+			g.hover = false
+			g.refresh()
+		end)
+		g.btn = btn
+		return g
+	end
+
+	-------- rows
+	local order = baseOrder
+	local function nextRow()
+		order += 1
+		return order
+	end
+
+	local firstSection = true
+	local function header(name) -- section title with a divider above it
+		if not firstSection then
+			mk("Frame", { BackgroundColor3 = Pal.Stroke, Size = UDim2.new(1, 0, 0, 1), LayoutOrder = nextRow() }, main)
+		end
+		firstSection = false
+		mk("TextLabel", {
+			Text = name, Font = Pal.Font, TextSize = 12, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = nextRow(),
+		}, main)
+	end
+
+	-- a menu checkbox with an optional gear to its right
+	local function checkRow(name, default, callback, bind, pop)
+		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextRow() }, main)
+		local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -26, 1, 0) }, r)
+		h:SetAttribute("Id", mainId)
+		ui.checkbox(h, name, default, callback, bind)
+		if pop then
+			local g = buildGear(r)
+			pop.gear = g
+			g.btn.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
+		end
+		return h
+	end
+
+	-- a plain label that opens a pop-out
+	local function gearRow(name, pop)
+		local r = mk("TextButton", {
+			Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24),
+			LayoutOrder = nextRow(),
+		}, main)
+		local label = mk("TextLabel", {
+			Text = name, Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, -30, 1, 0),
+		}, r)
+		local g = buildGear(r)
+		pop.gear = g
+		r.MouseEnter:Connect(function() tw(label, { Position = UDim2.fromOffset(3, 0) }) end)
+		r.MouseLeave:Connect(function() tw(label, { Position = UDim2.fromOffset(0, 0) }) end)
+		r.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
+		g.btn.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
+	end
+
+	header("Aim")
+	local aimHolder = checkRow("Aim Assist", false, function(on)
+		S.Enabled = on
+		if not on then resetLock() end
+	end, {
+		key = Enum.UserInputType.MouseButton2, mode = "Hold",
+		onHold = function(down) held = down end,
+	}, aimPop)
+	for _, d in ipairs(aimHolder:GetDescendants()) do
+		if d:IsA("TextButton") then
+			local m = d.Text:match("(%a+)$")
+			if m == "Hold" or m == "Toggle" or m == "Always" then
+				chip = d
+				break
+			end
+		end
+	end
+	if not chip then warn("[Frost aim] keybind chip not found; assuming Hold mode.") end
+
+	header("FOV")
+	checkRow("Show FOV", false, set("ShowFov"), nil, fovPop)
+
+	header("Checks")
+	checkRow("Visible Check", false, set("VisibleCheck"))
+	checkRow("Team Check", false, set("TeamCheck"))
+	checkRow("Forcefield Check", false, set("ForceFieldCheck"))
+	checkRow("Knocked Check (Zee Hood)", false, set("KnockedCheck"))
+	checkRow("Health Check", false, set("HealthCheck"), nil, healthPop)
+
+	header("Tuning")
+	gearRow("Prediction", predPop)
+	gearRow("Smoothness", smoothPop)
+	gearRow("Distance", distPop)
 end
