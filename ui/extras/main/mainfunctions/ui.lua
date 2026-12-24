@@ -330,6 +330,13 @@ connect(RunService.RenderStepped, function(dt)
 end)
 local function refreshSnow() snowLayer.Visible = menuOpen and snowEnabled end
 
+function modules.cleanup() -- loader.lua calls this if the UI fails partway through building
+    for _, c in ipairs(connections) do c:Disconnect() end
+    gui:Destroy()
+    blur:Destroy()
+    clickSound:Destroy()
+end
+
 -- ====== DRAGGING + HOLDING ======
 local drag, dragRelease
 local holdId, holdFill = 0, nil
@@ -1735,8 +1742,16 @@ connect(UserInputService.InputEnded, function(input)
     end
 end)
 
-gui.Parent = player:WaitForChild("PlayerGui")
-setVisible(true)
+do
+    -- the loading card grows into the menu first, then the menu appears in place underneath it
+    local morphed = modules.morph and select(2, pcall(modules.morph, WINDOW, scale.Scale)) == true
+    local wanted = animations
+    gui.Parent = player:WaitForChild("PlayerGui")
+    if morphed then animations = false end -- no second pop-in on top of the morph
+    setVisible(true)
+    animations = wanted
+    if morphed then task.spawn(pcall, modules.reveal) end
+end
 
 -- ====== SERVER HOP POPUP HOOK ======
 -- Queues ui/extras/popup.lua for the next server, which asks "Use Frost Client in this game?".
