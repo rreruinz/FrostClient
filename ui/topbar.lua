@@ -85,20 +85,17 @@ return function(ctx)
 	local shown = false
 
 	local bar = mk("Frame", {
-		Name = "TopBar", BackgroundColor3 = T.Sidebar, AnchorPoint = Vector2.new(0.5, 0), Position = HIDDEN,
+		Name = "TopBar", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = HIDDEN,
 		Size = UDim2.fromOffset(width, HEIGHT), Visible = false, ZIndex = 8, Active = true,
 	}, gui)
-	round(bar, 12)
-	mk("UIStroke", { Color = T.Stroke, Transparency = 0.3 }, bar)
 
 	local buttons = {}
 	for i, item in ipairs(ctx.Items) do
 		local b = mk("TextButton", {
-			Text = "", AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, BackgroundTransparency = 1,
+			Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(4 + (i - 1) * WIDTH_PER_ITEM, 4),
 			Size = UDim2.fromOffset(WIDTH_PER_ITEM, HEIGHT - 8),
 		}, bar)
-		round(b, 9)
 		local press = mk("UIScale", { Scale = 1 }, b)
 
 		local art = mk("Frame", {
@@ -117,7 +114,6 @@ return function(ctx)
 
 		local function paint()
 			local on = item.isOn()
-			tw(b, { BackgroundTransparency = on and 0 or 1 })
 			tw(mark, { Size = UDim2.fromOffset(on and 14 or 0, 2) }, 0.25, Enum.EasingStyle.Back)
 			for _, part in ipairs(parts) do tw(part, { BackgroundColor3 = on and T.Accent or T.Muted }) end
 		end
