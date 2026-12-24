@@ -3,17 +3,16 @@
 	Extras in ONE compact panel with gear pop-outs (same layout as visuals1.lua / combat1.lua).
 	  Overlay (executor Drawing library): tracers, skeleton, head dot, look lines, off-screen arrows, radar.
 	  Screen: crosshair (+ center dot), field-of-view override, hold-to-zoom.
-	  World (Lighting): fullbright with your own ambient color, no fog, forced time of day.
 
 	Same rules as visuals1.lua:
 	  * Overlay features show only while the Frost UI is hidden. The FOV override and zoom are also released while
-	    the UI is open. The world features (Lighting) stay applied while the UI is open so the change is visible.
+	    the UI is open.
 	  * Friendly players are calm blue and Target players calm red, overriding every color set here.
 	  * Filter, team check, color mode, max distance and the override switch come from the Player ESP panel
 	    (getgenv().FROST_VIS).
-	  * Switching every feature off (or unloading the menu) disconnects the loop, removes every Drawing object,
-	    restores the original FOV and puts every Lighting property back.
-	Requires Drawing for the overlay features. Without it they are skipped (FOV, zoom and world still work) and a
+	  * Switching every feature off (or unloading the menu) disconnects the loop, removes every Drawing object
+	    and restores the original FOV.
+	Requires Drawing for the overlay features. Without it they are skipped (FOV and zoom still work) and a
 	warning is printed once.
 ]]
 
@@ -88,9 +87,29 @@ local function buildKit(ui, page, main, panelTitle, uiConns, saved)
 		if #s ~= 6 or not s:match("^%x+$") then return nil end
 		return Color3.fromRGB(tonumber(s:sub(1, 2), 16), tonumber(s:sub(3, 4), 16), tonumber(s:sub(5, 6), 16))
 	end
-	-- GetMouseLocation includes the top-bar inset; AbsolutePosition does not when the gui respects the inset
+	-- GetMouseLocation and AbsolutePosition can differ by the top-bar inset, and which way depends on the gui parent and
+	-- executor. So the offset is measured instead of assumed: every swatch click happens inside the swatch's rectangle,
+	-- and the one candidate offset that puts the cursor inside that rectangle is the right one.
+	local mouseOff = nil
+	local function calibrate(obj)
+		local m = UIS:GetMouseLocation()
+		local ins = GuiService:GetGuiInset()
+		local candidates = {
+			Vector2.zero, -ins, ins, Vector2.new(0, -36), Vector2.new(0, 36), Vector2.new(0, -58), Vector2.new(0, 58),
+			Vector2.new(0, -22), Vector2.new(0, 22),
+		}
+		local ap, as = obj.AbsolutePosition, obj.AbsoluteSize
+		for _, c in ipairs(candidates) do
+			local p = m + c
+			if p.X >= ap.X - 1 and p.X <= ap.X + as.X + 1 and p.Y >= ap.Y - 1 and p.Y <= ap.Y + as.Y + 1 then
+				mouseOff = c
+				return
+			end
+		end
+	end
 	local function mouseGui()
 		local v = UIS:GetMouseLocation()
+		if mouseOff then return v + mouseOff end
 		if menuGui and not menuGui.IgnoreGuiInset then v = v - GuiService:GetGuiInset() end
 		return v
 	end
@@ -332,6 +351,7 @@ local function buildKit(ui, page, main, panelTitle, uiConns, saved)
 		sw.MouseLeave:Connect(function() tw(stroke, { Color = Pal.Stroke }, 0.12) end)
 		sw.MouseButton1Click:Connect(function()
 			click()
+			calibrate(sw)
 			K.openPicker(sw, name, color, function(c)
 				color = c
 				sw.BackgroundColor3 = c
@@ -682,7 +702,6 @@ return function(ui, page, panel)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
 	local Workspace = game:GetService("Workspace")
-	local Lighting = game:GetService("Lighting")
 	local UIS = game:GetService("UserInputService")
 	local player = Players.LocalPlayer
 	local genv = getgenv()
@@ -767,8 +786,6 @@ return function(ui, page, panel)
 		CrosshairColor = WHITE,
 		FOVOn = false, FOV = 90,
 		ZoomOn = false, ZoomFOV = 30, ZoomSmooth = true,
-		Fullbright = false, Brightness = 2, Ambient = rgb(150, 150, 150),
-		NoFog = false, TimeOn = false, ClockTime = 14,
 	}
 
 	local R15_BONES = {
@@ -1127,73 +1144,10 @@ return function(ui, page, panel)
 		end
 	end
 
-	---------------------------------------------------------------- world (Lighting)
-	-- every property is saved the first time a feature touches it and put back when that feature turns off
-	local worldSaved = {}
-	local atmos, atmosAt = {}, 0
-	local function worldSet(feature, inst, prop, value)
-		local bucket = worldSaved[feature]
-		if not bucket then
-			bucket = {}
-			worldSaved[feature] = bucket
-		end
-		local per = bucket[inst]
-		if not per then
-			per = {}
-			bucket[inst] = per
-		end
-		if per[prop] == nil then per[prop] = inst[prop] end
-		inst[prop] = value
-	end
-	local function worldRestore(feature)
-		local bucket = worldSaved[feature]
-		if not bucket then return end
-		worldSaved[feature] = nil
-		for inst, per in pairs(bucket) do
-			for prop, value in pairs(per) do
-				pcall(function() inst[prop] = value end)
-			end
-		end
-	end
-
-	local function applyWorld()
-		if S.Fullbright then
-			worldSet("fb", Lighting, "Brightness", S.Brightness)
-			worldSet("fb", Lighting, "GlobalShadows", false)
-			worldSet("fb", Lighting, "Ambient", S.Ambient)
-			worldSet("fb", Lighting, "OutdoorAmbient", S.Ambient)
-		else
-			worldRestore("fb")
-		end
-		if S.NoFog then
-			if os.clock() >= atmosAt then
-				atmosAt = os.clock() + 1
-				table.clear(atmos)
-				for _, c in ipairs(Lighting:GetChildren()) do
-					if c:IsA("Atmosphere") then atmos[#atmos + 1] = c end
-				end
-			end
-			worldSet("fog", Lighting, "FogEnd", 1e6)
-			for _, a in ipairs(atmos) do
-				if a.Parent then
-					worldSet("fog", a, "Density", 0)
-					worldSet("fog", a, "Haze", 0)
-				end
-			end
-		else
-			worldRestore("fog")
-		end
-		if S.TimeOn then
-			worldSet("time", Lighting, "ClockTime", S.ClockTime)
-		else
-			worldRestore("time")
-		end
-	end
-
 	---------------------------------------------------------------- loop
 	local function anyOn()
 		return S.Tracers or S.Skeleton or S.HeadDot or S.LookLines or S.Arrows or S.Radar or S.Crosshair
-			or S.FOVOn or S.ZoomOn or S.Fullbright or S.NoFog or S.TimeOn
+			or S.FOVOn or S.ZoomOn
 	end
 
 	local function shutdown()
@@ -1215,7 +1169,6 @@ return function(ui, page, panel)
 		local cam = Workspace.CurrentCamera
 		if fovOrig and cam then cam.FieldOfView = fovOrig end
 		fovOrig, fovCur = nil, nil
-		for feature in pairs(worldSaved) do worldRestore(feature) end
 	end
 
 	local function step(dt)
@@ -1224,7 +1177,6 @@ return function(ui, page, panel)
 		local active = V.UiHidden()
 
 		applyFov(cam, active, dt)
-		applyWorld()
 
 		if not hasDrawing then
 			if not warned and (S.Tracers or S.Skeleton or S.HeadDot or S.LookLines or S.Arrows or S.Radar or S.Crosshair) then
@@ -1360,13 +1312,6 @@ return function(ui, page, panel)
 	ui.slider(zoomPop.content, "Zoom Field of View", 5, 70, S.ZoomFOV, set("ZoomFOV"))
 	ui.checkbox(zoomPop.content, "Smooth Zoom", true, set("ZoomSmooth"))
 
-	local fullPop = K.pop("Fullbright")
-	ui.slider(fullPop.content, "Brightness", 1, 10, S.Brightness, set("Brightness"))
-	color(fullPop.content, "Ambient Color", "Ambient", "ext.ambient")
-
-	local timePop = K.pop("Time of Day")
-	ui.slider(timePop.content, "Clock Time", 0, 24, S.ClockTime, set("ClockTime"))
-
 	K.finish(tracerPop)
 
 	-------- rows: one compact column
@@ -1387,11 +1332,6 @@ return function(ui, page, panel)
 	})
 	zoomChip = K.findChip(zoomHolder)
 	if not zoomChip then warn("[Frost Visuals] zoom keybind chip not found; assuming Hold mode.") end
-
-	K.header("World")
-	toggleRow("Fullbright", "Fullbright", fullPop)
-	toggleRow("No Fog", "NoFog")
-	toggleRow("Force Time", "TimeOn", timePop)
 
 	K.done()
 end
