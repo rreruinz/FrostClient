@@ -6,7 +6,7 @@
 
 	Usage (the menu does this for you, see the patch notes):
 		local factory = loadstring(game:HttpGet(URL), "=playerlist")()
-		local list = factory({ Theme = Theme, Gui = gui, OnClose = fn })   -- all optional
+		local list = factory({ Theme = Theme, Gui = gui })   -- all optional
 		list:Show()   list:Hide()   list:Toggle()   list:Place(position, scale)   list:Unload()
 	  Theme = the menu's live Theme table (colors + Font / FontBold). Without it a built-in dark palette is used.
 	  Gui   = the menu's ScreenGui. When given, the window lives inside it, so the menu's theme switch and font
@@ -124,7 +124,6 @@ local ICONS = {
 	users = { arc(9, 8, 3.5, 0, 360), arc(9, 20, 6, 180, 360), arc(15.5, 8, 3.5, -75, 75), arc(15.5, 20, 6, 295, 360) },
 	user = { arc(12, 8, 4.5, 0, 360), arc(12, 22, 8, 180, 360) },
 	search = { arc(10.5, 10.5, 6.5, 0, 360), { 15.5, 15.5, 20.5, 20.5 } },
-	close = { { 6, 6, 18, 18 }, { 18, 6, 6, 18 } },
 	chevron = { { 6, 9, 12, 15, 18, 9 } },
 	teleport = { arc(12, 10, 7, 150, 390), { 5.94, 13.5, 12, 21.5, 18.06, 13.5 }, arc(12, 10, 2.5, 0, 360) },
 	spectate = { EYE_TOP, EYE_BOTTOM, arc(12, 12, 3, 0, 360) },
@@ -241,7 +240,7 @@ return function(ctx)
 		return math.min(1, (v.X - 20) / WINDOW.X, (v.Y - 20) / WINDOW.Y)
 	end
 
-	-- header: icon, title, count, close
+	-- header: icon, title, count
 	local header = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), Active = true }, win)
 	icon(header, "users", 16, T.Accent, UDim2.fromOffset(24, 22))
 
@@ -266,22 +265,6 @@ return function(ctx)
 	}, titleRow)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, countPill)
 	mk("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, countPill)
-
-	local closeBtn = mk("TextButton", {
-		Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Font = T.FontBold, TextSize = 12,
-		TextColor3 = T.Muted, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
-		Size = UDim2.fromOffset(28, 28),
-	}, header)
-	local closeIcon = icon(closeBtn, "close", 16, T.Muted, UDim2.fromScale(0.5, 0.5))
-	closeBtn.MouseEnter:Connect(function()
-		closeIcon.color(T.Text)
-		tw(closeIcon.holder, { Rotation = 90 }, 0.25, Enum.EasingStyle.Back)
-	end)
-	closeBtn.MouseLeave:Connect(function()
-		closeIcon.color(T.Muted)
-		tw(closeIcon.holder, { Rotation = 0 }, 0.25)
-	end)
-
 
 	-- dragging by the header
 	local dragging, dragStart, startPos = false, Vector2.zero, win.Position
@@ -420,22 +403,6 @@ return function(ctx)
 	mk("UIGridLayout", {
 		CellSize = UDim2.new(0.25, -6, 0, 34), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder,
 	}, grid)
-	local noteLbl = label(detail, "", UDim2.fromScale(0, 0), UDim2.new(1, 0, 0, 16), T.Font, 11, T.Muted)
-	noteLbl.LayoutOrder = 8
-	noteLbl.TextTransparency = 1
-
-	local noteToken = 0
-	local function note(msg)
-		if not running then return end
-		noteToken += 1
-		local mine = noteToken
-		noteLbl.Text = msg
-		noteLbl.TextTransparency = 0
-		task.delay(3, function()
-			if mine == noteToken and noteLbl.Parent then tw(noteLbl, { TextTransparency = 1 }, 0.3) end
-		end)
-	end
-
 	local buttons, buttonArt = {}, {}
 	local function makeButton(text, order, onClick)
 		local b = mk("TextButton", {
@@ -668,7 +635,7 @@ return function(ctx)
 	end
 
 	local flinging, flingConn, flingOrigin = false, nil, nil
-	local function stopFling(reason)
+	local function stopFling()
 		if flingConn then
 			flingConn:Disconnect()
 			flingConn = nil
@@ -681,26 +648,22 @@ return function(ctx)
 				r.AssemblyAngularVelocity = Vector3.zero
 				r.CFrame = flingOrigin
 			end
-			if reason then note(reason) end
 		end
 	end
 
 	local function startFling(plr)
-		if flinging then
-			note("A fling is already running")
-			return
-		end
+		if flinging then return end
 		local my, tr, th = rootOf(player), rootOf(plr), humanoidOf(plr)
-		if not my then return note("You have no character") end
-		if not tr or not th or th.Health <= 0 then return note("Target has no live character") end
+		if not my then return end
+		if not tr or not th or th.Health <= 0 then return end
 		flinging, flingOrigin = true, my.CFrame
 		local t0, flip = os.clock(), 1
 		flingConn = RunService.Heartbeat:Connect(function()
 			local r, ttr, tth = rootOf(player), rootOf(plr), humanoidOf(plr)
-			if not r then return stopFling("Fling aborted: you have no character") end
-			if not ttr or not tth or tth.Health <= 0 then return stopFling("Fling stopped: target is gone") end
-			if ttr.AssemblyLinearVelocity.Magnitude > FLING_DONE_SPEED then return stopFling("Flung " .. plr.DisplayName) end
-			if os.clock() - t0 > FLING_MAX then return stopFling("Fling timed out") end
+			if not r then return stopFling() end
+			if not ttr or not tth or tth.Health <= 0 then return stopFling() end
+			if ttr.AssemblyLinearVelocity.Magnitude > FLING_DONE_SPEED then return stopFling() end
+			if os.clock() - t0 > FLING_MAX then return stopFling() end
 			flip = -flip
 			r.CFrame = ttr.CFrame
 			r.AssemblyLinearVelocity = Vector3.new(flip * 3e4, 0, flip * 3e4)
@@ -712,24 +675,21 @@ return function(ctx)
 		local plr = selectedPlayer()
 		if not plr or plr == player then return end
 		local my, tr = rootOf(player), rootOf(plr)
-		if not my then return note("You have no character") end
-		if not tr then return note("Target has no character") end
+		if not my then return end
+		if not tr then return end
 		my.AssemblyLinearVelocity = Vector3.zero
 		my.CFrame = tr.CFrame * CFrame.new(0, 0, 4)
-		note("Teleported to " .. plr.DisplayName)
 	end)
 	makeButton("Spectate", 2, function()
 		local plr = selectedPlayer()
 		if not plr or plr == player then return end
 		local cam, hum = workspace.CurrentCamera, humanoidOf(plr)
-		if not cam or not hum then return note("Target has no character to spectate") end
+		if not cam or not hum then return end
 		spectating = plr
 		cam.CameraSubject = hum
-		note("Spectating " .. plr.DisplayName)
 	end)
 	makeButton("Unspectate", 3, function()
 		stopSpectate()
-		note("Back to your camera")
 	end)
 	makeButton("Fling", 4, function()
 		local plr = selectedPlayer()
@@ -886,11 +846,6 @@ return function(ctx)
 		if env and env.FROST_PLAYERLIST == api then env.FROST_PLAYERLIST = nil end
 	end
 
-	closeBtn.MouseButton1Click:Connect(function()
-		click()
-		api:Hide()
-		if type(ctx.OnClose) == "function" then ctx.OnClose() end
-	end)
 	conns[#conns + 1] = workspace.CurrentCamera and workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
 		if shown then winScale.Scale = fitScale() end
 	end) or nil
