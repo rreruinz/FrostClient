@@ -101,9 +101,29 @@ local function buildKit(ui, page, main, panelTitle, uiConns, saved)
 		if #s ~= 6 or not s:match("^%x+$") then return nil end
 		return Color3.fromRGB(tonumber(s:sub(1, 2), 16), tonumber(s:sub(3, 4), 16), tonumber(s:sub(5, 6), 16))
 	end
-	-- GetMouseLocation includes the top-bar inset; AbsolutePosition does not when the gui respects the inset
+	-- GetMouseLocation and AbsolutePosition can differ by the top-bar inset, and which way depends on the gui parent and
+	-- executor. So the offset is measured instead of assumed: every swatch click happens inside the swatch's rectangle,
+	-- and the one candidate offset that puts the cursor inside that rectangle is the right one.
+	local mouseOff = nil
+	local function calibrate(obj)
+		local m = UIS:GetMouseLocation()
+		local ins = GuiService:GetGuiInset()
+		local candidates = {
+			Vector2.zero, -ins, ins, Vector2.new(0, -36), Vector2.new(0, 36), Vector2.new(0, -58), Vector2.new(0, 58),
+			Vector2.new(0, -22), Vector2.new(0, 22),
+		}
+		local ap, as = obj.AbsolutePosition, obj.AbsoluteSize
+		for _, c in ipairs(candidates) do
+			local p = m + c
+			if p.X >= ap.X - 1 and p.X <= ap.X + as.X + 1 and p.Y >= ap.Y - 1 and p.Y <= ap.Y + as.Y + 1 then
+				mouseOff = c
+				return
+			end
+		end
+	end
 	local function mouseGui()
 		local v = UIS:GetMouseLocation()
+		if mouseOff then return v + mouseOff end
 		if menuGui and not menuGui.IgnoreGuiInset then v = v - GuiService:GetGuiInset() end
 		return v
 	end
@@ -345,6 +365,7 @@ local function buildKit(ui, page, main, panelTitle, uiConns, saved)
 		sw.MouseLeave:Connect(function() tw(stroke, { Color = Pal.Stroke }, 0.12) end)
 		sw.MouseButton1Click:Connect(function()
 			click()
+			calibrate(sw)
 			K.openPicker(sw, name, color, function(c)
 				color = c
 				sw.BackgroundColor3 = c
@@ -769,15 +790,15 @@ return function(ui, page, panel)
 	---------------------------------------------------------------- settings
 	local S = {
 		Enabled = false, LocalPlayer = false, MaxDistance = 2000,
-		Box = true, BoxType = "2D", BoxSize = "Dynamic", IncludeAccessories = false, BoxOutline = true,
+		Box = false, BoxType = "2D", BoxSize = "Dynamic", IncludeAccessories = false, BoxOutline = true,
 		BoxColor = rgb(216, 126, 157),
-		BoxFill = true, FillT = 0.75, FillColor = rgb(216, 126, 157), FillGradient = false, FillColor2 = rgb(110, 130, 216),
-		HealthBar = true, HealthText = true, HealthTextAlways = false, HealthTextFormat = "Number", HealthSide = "Left",
+		BoxFill = false, FillT = 0.75, FillColor = rgb(216, 126, 157), FillGradient = false, FillColor2 = rgb(110, 130, 216),
+		HealthBar = false, HealthText = true, HealthTextAlways = false, HealthTextFormat = "Number", HealthSide = "Left",
 		HealthLow = RED, HealthHigh = GREEN,
 		ArmorBar = false, ArmorColor = rgb(52, 131, 235),
-		Name = true, UseDisplay = true, TeamTag = false, NameColor = WHITE,
-		Distance = true, DistUnit = "Studs", DistColor = WHITE,
-		Weapon = true, WeaponHideNone = false, WeaponColor = WHITE,
+		Name = false, UseDisplay = true, TeamTag = false, NameColor = WHITE,
+		Distance = false, DistUnit = "Studs", DistColor = WHITE,
+		Weapon = false, WeaponHideNone = false, WeaponColor = WHITE,
 		Flags = false, FlagStatus = true, FlagMoving = true, FlagAir = true, FlagSit = true, FlagTeam = false,
 		FlagColor = WHITE,
 		Font = "Code", TextSize = 13, TextCase = "lowercase", TextOutline = true,
@@ -1384,15 +1405,15 @@ return function(ui, page, panel)
 	end, nil, genPop)
 
 	K.header("Boxes and Bars")
-	K.checkRow("Box", true, set("Box"), nil, boxPop)
-	K.checkRow("Box Fill", true, set("BoxFill"), nil, fillPop)
-	K.checkRow("Health Bar", true, set("HealthBar"), nil, hpPop)
+	K.checkRow("Box", false, set("Box"), nil, boxPop)
+	K.checkRow("Box Fill", false, set("BoxFill"), nil, fillPop)
+	K.checkRow("Health Bar", false, set("HealthBar"), nil, hpPop)
 	K.checkRow("Armor Bar (game specific)", false, set("ArmorBar"))
 
 	K.header("Text")
-	K.checkRow("Name", true, set("Name"), nil, namePop)
-	K.checkRow("Distance", true, set("Distance"), nil, distPop)
-	K.checkRow("Weapon", true, set("Weapon"), nil, wepPop)
+	K.checkRow("Name", false, set("Name"), nil, namePop)
+	K.checkRow("Distance", false, set("Distance"), nil, distPop)
+	K.checkRow("Weapon", false, set("Weapon"), nil, wepPop)
 	K.checkRow("Flags", false, set("Flags"), nil, flagPop)
 	K.gearRow("Text Style", textPop)
 
