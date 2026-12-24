@@ -1,8 +1,11 @@
 --[[
 	Frost Client - ui/keybind.lua
-	A small draggable "Keybinds" panel: one row per keybind in the menu (name, key, mode), with a dot and a brighter
-	name while that feature is switched on. It reads the menu's own bind list, so every module that adds a checkbox
-	with a bind (combat1, combat2, and any later visuals1 / visuals2 ...) shows up here with no change to this file.
+	A small draggable "Keybinds" panel: one row (name, key, mode) for each keybind that is ACTIVE right now.
+	  Toggle - listed while the feature is switched on
+	  Always - listed while the feature is switched on
+	  Hold   - listed only while the feature is switched on AND its key is being held
+	It reads the menu's own bind list, so every module that adds a checkbox with a bind (combat1, combat2, and any
+	later visuals1 / visuals2 ...) shows up here with no change to this file.
 
 	Usage (the menu does this for you, see the patch notes):
 		local factory = loadstring(game:HttpGet(URL), "=keybind")()
@@ -11,8 +14,9 @@
 		panel:PlaceLeftOf(rightEdgePx, topPx, scale)   -- default spot; ignored once the player has dragged the panel
 	  Theme = the menu's live Theme table (colors + Font / FontBold). Without it a built-in dark palette is used.
 	  Gui   = the menu's ScreenGui, so the menu's theme and font switches recolor this panel and unloading removes it.
-	  Binds = the menu's live bind list. Each entry needs name, key (Enum.KeyCode or Enum.UserInputType), mode, and
-	          enabled() -> boolean. Entries with a `press` field (the Menu Hotkey) are not listed.
+	  Binds = the menu's live bind list. Each entry needs name, key (Enum.KeyCode or Enum.UserInputType), mode,
+	          enabled() -> boolean, and held (true while a Hold key is down). Entries with a `press` field
+	          (the Menu Hotkey) are not listed.
 	  Show(false) keeps the panel on screen but click-through (menu hidden, game in control); Show(true) lets it be dragged.
 ]]
 
@@ -32,7 +36,7 @@ local DEFAULT_THEME = {
 }
 
 local WIDTH, HEADER_H, ROW_H = 220, 36, 24
-local POLL = 0.15 -- seconds between checks of the menu's bind list
+local POLL = 0.05 -- seconds between checks of the menu's bind list (short, so Hold binds appear right away)
 
 -- BEGIN PURE
 -- "Mouse 2", "X", "Insert"; nil key reads "None"
@@ -48,14 +52,29 @@ local function keyLabel(key)
 	return name
 end
 
--- the binds worth showing, sorted by name (ties keep registration order)
+-- true only while the feature is really in use
+local function isActive(b)
+	if type(b.enabled) ~= "function" then
+		return false
+	end
+	local ok, on = pcall(b.enabled)
+	if not ok or on ~= true then
+		return false
+	end
+	if b.mode == "Hold" then
+		return b.held == true
+	end
+	return true
+end
+
+-- the active binds, sorted by name (ties keep registration order)
 local function listBinds(binds)
 	local out = {}
 	if type(binds) ~= "table" then
 		return out
 	end
 	for i, b in ipairs(binds) do
-		if type(b) == "table" and not b.press and type(b.name) == "string" and b.key ~= nil then
+		if type(b) == "table" and not b.press and type(b.name) == "string" and b.key ~= nil and isActive(b) then
 			out[#out + 1] = { bind = b, index = i, sortName = b.name:lower() }
 		end
 	end
@@ -93,8 +112,8 @@ local function optional(name)
 	return nil
 end
 
--- a keyboard outline with a row of keys and a space bar, drawn at 96x96 and scaled down so edges stay smooth
-local function drawKeyboard(parent, size, color, position)
+-- a solid keyboard with cut-out keys and a space bar, drawn at 96x96 and scaled down so edges stay smooth
+local function drawKeyboard(parent, size, color, keyColor, position)
 	local holder = mk("Frame", {
 		BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = position,
 		Size = UDim2.fromOffset(size, size),
@@ -104,22 +123,24 @@ local function drawKeyboard(parent, size, color, position)
 		Size = UDim2.fromOffset(96, 96),
 	}, holder)
 	mk("UIScale", { Scale = size / 96 }, art)
-	local function shape(x, y, w, h, radius)
+	local function shape(x, y, w, h, radius, fill)
 		local f = mk("Frame", {
-			BackgroundColor3 = color, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, y),
+			BackgroundColor3 = fill, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, y),
 			Size = UDim2.fromOffset(w, h),
 		}, art)
 		mk("UICorner", { CornerRadius = UDim.new(0, radius) }, f)
 		return f
 	end
-	shape(48, 27.5, 80, 7, 3)
-	shape(48, 68.5, 80, 7, 3)
-	shape(11.5, 48, 7, 48, 3)
-	shape(84.5, 48, 7, 48, 3)
-	for i = 0, 3 do
-		shape(26 + i * 15, 40, 9, 9, 2)
+	shape(48, 48, 92, 62, 14, color) -- body
+	for i = 0, 4 do -- top row
+		shape(18 + i * 15, 31, 11, 11, 3, keyColor)
 	end
-	shape(48, 57, 36, 8, 2)
+	for i = 0, 3 do -- middle row, staggered
+		shape(25.5 + i * 15, 47, 11, 11, 3, keyColor)
+	end
+	shape(18, 64, 11, 10, 3, keyColor)
+	shape(48, 64, 44, 10, 3, keyColor) -- space bar
+	shape(78, 64, 11, 10, 3, keyColor)
 	return holder
 end
 
@@ -166,7 +187,7 @@ return function(ctx)
 	local header = mk("Frame", {
 		BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, HEADER_H), LayoutOrder = 1, Active = true,
 	}, win)
-	drawKeyboard(header, 18, T.Accent, UDim2.fromOffset(22, HEADER_H / 2))
+	drawKeyboard(header, 22, T.Accent, T.Sidebar, UDim2.fromOffset(23, HEADER_H / 2))
 	mk("TextLabel", {
 		BackgroundTransparency = 1, Text = "Keybinds", Font = T.FontBold, TextSize = 13, TextColor3 = T.Text,
 		TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -52, 1, 0),
@@ -188,26 +209,21 @@ return function(ctx)
 	mk("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, body)
 
 	local empty = mk("TextLabel", {
-		BackgroundTransparency = 1, Text = "No keybinds yet", Font = T.Font, TextSize = 12, TextColor3 = T.Muted,
+		BackgroundTransparency = 1, Text = "Nothing active", Font = T.Font, TextSize = 12, TextColor3 = T.Muted,
 		Size = UDim2.new(1, 0, 0, ROW_H), LayoutOrder = 0,
 	}, body)
 
 	---------------------------------------------------------------- rows
-	local rows = {} -- [bind] = row
+	local rows = {} -- [bind] = row, only for active binds
 
 	local function newRow()
 		local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, ROW_H) }, body)
 		local pop = mk("UIScale", { Scale = 0.9 }, f)
 		tw(pop, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
-		local dot = mk("Frame", {
-			BackgroundColor3 = T.Accent, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(5, 5),
-		}, f)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
 		local nameLbl = mk("TextLabel", {
-			BackgroundTransparency = 1, Text = "", Font = T.Font, TextSize = 12, TextColor3 = T.Muted,
+			BackgroundTransparency = 1, Text = "", Font = T.Font, TextSize = 12, TextColor3 = T.Text,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-			Position = UDim2.fromOffset(11, 0), Size = UDim2.new(0.5, -11, 1, 0),
+			Size = UDim2.new(0.5, 0, 1, 0),
 		}, f)
 		local right = mk("Frame", {
 			BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
@@ -225,7 +241,7 @@ return function(ctx)
 			BackgroundTransparency = 1, Text = "", Font = T.Font, TextSize = 12, TextColor3 = T.Muted,
 			AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 18), LayoutOrder = 2,
 		}, right)
-		return { frame = f, dot = dot, name = nameLbl, key = keyLbl, mode = modeLbl, on = nil }
+		return { frame = f, name = nameLbl, key = keyLbl, mode = modeLbl }
 	end
 
 	local function sync()
@@ -244,16 +260,6 @@ return function(ctx)
 			if r.name.Text ~= nameText then r.name.Text = nameText end
 			if r.key.Text ~= keyText then r.key.Text = keyText end
 			if r.mode.Text ~= modeText then r.mode.Text = modeText end
-			local on = false
-			if type(b.enabled) == "function" then
-				local ok, v = pcall(b.enabled)
-				on = ok and v == true
-			end
-			if r.on ~= on then
-				r.on = on
-				tw(r.dot, { BackgroundTransparency = on and 0 or 1 }, 0.2)
-				tw(r.name, { TextColor3 = on and T.Text or T.Muted }, 0.2)
-			end
 		end
 		for b, r in pairs(rows) do
 			if not seen[b] then
