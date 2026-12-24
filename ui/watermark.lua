@@ -1,24 +1,25 @@
 --[[
 	Frost Client - ui/watermark.lua
-	A small draggable card, top right:  Frost Client [STD]                 username
-	                                    FPS  |  ping  |  session time  |  location
+	A small card just above the menu:   Frost Client                        username
+	                                    FPS  |  ping  |  session time  |  server location
 	Usage:
 		local mark = factory({ Theme = Theme, Gui = gui })
 		mark:Show(interactive)   mark:Hide()   mark:IsVisible()   mark:Unload()
-	Show(false) keeps it on screen but not draggable (menu hidden).
+	Show(true) follows the menu; Show(false) leaves it where it is (menu hidden).
+	Server location: the "ServerRegion" attribute on ReplicatedStorage if a server script sets it, otherwise a
+	lookup of the server's address if the client log has it, otherwise "Unknown".
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
 local Stats = game:GetService("Stats")
 local HttpService = game:GetService("HttpService")
-local LocalizationService = game:GetService("LocalizationService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LogService = game:GetService("LogService")
 local player = Players.LocalPlayer
 
-local TITLE, BADGE = "Frost Client", "STD"
--- true: "City, CC", looked up from your IP address through ipwho.is. false: country code only, no outside lookup.
-local SHOW_CITY = true
+local TITLE = "Frost Client"
+local GAP = 6 -- space between the card and the menu
 
 local rgb = Color3.fromRGB
 local DEFAULT_THEME = {
@@ -46,7 +47,7 @@ end
 return function(ctx)
 	ctx = type(ctx) == "table" and ctx or {}
 	local T = type(ctx.Theme) == "table" and ctx.Theme or DEFAULT_THEME
-	local running, interactive = true, true
+	local running, following = true, true
 	local conns = {}
 
 	-- replace an earlier copy
@@ -62,8 +63,8 @@ return function(ctx)
 	end
 
 	local win = mk("Frame", {
-		Name = "Watermark", BackgroundColor3 = T.Background, AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -12, 0, 12), Size = UDim2.fromOffset(300, 62), Active = true,
+		Name = "Watermark", BackgroundColor3 = T.Background, AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 0, 74), Size = UDim2.fromOffset(300, 62),
 		Visible = false, ZIndex = 6,
 	}, gui)
 	round(win, 10)
@@ -114,11 +115,6 @@ return function(ctx)
 
 	---------------------------------------------------------------- content
 	local title = label(TITLE, true, 13)
-	local badge = mk("TextLabel", {
-		BackgroundColor3 = T.SurfaceHi, Text = BADGE, Font = T.FontBold, TextSize = 9, TextColor3 = T.Text,
-		Size = UDim2.fromOffset(28, 14),
-	}, win)
-	round(badge)
 	local userIcon, userName = icon("user"), label(player.Name, true, 12, T.Muted)
 
 	local stats = {}
@@ -160,10 +156,9 @@ return function(ctx)
 			end
 		end
 		local titleW, nameW = textWidth(title), textWidth(userName)
-		local width = math.max(x + PAD, PAD * 2 + titleW + 8 + 28 + 30 + ICON + 6 + nameW)
+		local width = math.max(x + PAD, PAD * 2 + titleW + 30 + ICON + 6 + nameW)
 		win.Size = UDim2.fromOffset(width, 62)
 		place(title, PAD, 1)
-		place(badge, PAD + titleW + 8, 1)
 		place(userName, width - PAD - nameW, 1)
 		place(userIcon, width - PAD - nameW - 6 - ICON, 1)
 	end
@@ -180,8 +175,19 @@ return function(ctx)
 		layout()
 	end
 
+	-- centred just above the menu, moving with it
+	local function follow()
+		local menu = gui:FindFirstChild("Main")
+		if not menu or not menu.Visible then return end
+		local at = menu.AbsolutePosition - gui.AbsolutePosition
+		local x = at.X + menu.AbsoluteSize.X / 2
+		local y = math.max(at.Y - GAP, win.AbsoluteSize.Y + 4) -- never off the top of the screen
+		win.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+	end
+
 	conns[#conns + 1] = RunService.RenderStepped:Connect(function()
 		frames = frames + 1
+		if following and win.Visible then follow() end
 		local passed = os.clock() - since
 		if passed < 0.5 then return end
 		local fps = math.floor(frames / passed + 0.5)
@@ -189,45 +195,34 @@ return function(ctx)
 		if win.Visible then refresh(fps) end
 	end)
 
+	---------------------------------------------------------------- server location
+	-- the address of the server this client joined, if the client log has it
+	local function serverAddress()
+		local ok, history = pcall(function() return LogService:GetLogHistory() end)
+		if not ok then return nil end
+		for _, entry in ipairs(history) do
+			local ip = entry.message:match("UDMUX server (%d+%.%d+%.%d+%.%d+)")
+				or entry.message:match("Connection accepted from (%d+%.%d+%.%d+%.%d+)")
+			if ip and not ip:match("^10%.") then return ip end
+		end
+		return nil
+	end
+
 	task.spawn(function()
-		local place_
-		if SHOW_CITY then
-			local ok, data = pcall(function() return HttpService:JSONDecode(game:HttpGet("https://ipwho.is/")) end)
-			if ok and type(data) == "table" and type(data.city) == "string" and type(data.country_code) == "string" then
-				place_ = data.city .. ", " .. data.country_code
+		local where = ReplicatedStorage:GetAttribute("ServerRegion")
+		if type(where) ~= "string" or where == "" then
+			where = nil
+			local ip = serverAddress()
+			if ip then
+				local ok, data = pcall(function()
+					return HttpService:JSONDecode(game:HttpGet("https://ipwho.is/" .. ip))
+				end)
+				if ok and type(data) == "table" and type(data.city) == "string" and type(data.country_code) == "string" then
+					where = data.city .. ", " .. data.country_code
+				end
 			end
 		end
-		if not place_ then
-			local ok, code = pcall(LocalizationService.GetCountryRegionForPlayerAsync, LocalizationService, player)
-			place_ = ok and code or "Unknown"
-		end
-		if running then stats.location.value.Text = place_ end
-	end)
-
-	---------------------------------------------------------------- dragging
-	local dragging, startMouse, startPos = false, nil, nil
-	local function isPress(input)
-		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
-	end
-	win.InputBegan:Connect(function(input)
-		if interactive and isPress(input) then
-			dragging, startMouse, startPos = true, input.Position, win.Position
-		end
-	end)
-	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
-		if not dragging then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-		local cam = workspace.CurrentCamera
-		if not cam then return end
-		local v, size, d = cam.ViewportSize, win.AbsoluteSize, input.Position - startMouse
-		local x = math.clamp(startPos.X.Offset + d.X, math.min(0, size.X - v.X), 0)
-		local y = math.clamp(startPos.Y.Offset + d.Y, 0, math.max(0, v.Y - size.Y))
-		win.Position = UDim2.new(1, x, 0, y)
-	end)
-	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
-		if isPress(input) then dragging = false end
+		if running then stats.location.value.Text = where or "Unknown" end
 	end)
 
 	---------------------------------------------------------------- api
@@ -235,18 +230,16 @@ return function(ctx)
 
 	function api:Show(isInteractive)
 		if not running then return end
-		interactive = isInteractive ~= false
-		win.Active = interactive
-		if not interactive then dragging = false end
+		following = isInteractive ~= false
 		if not win.Visible then
 			win.Visible = true
 			refresh()
 		end
+		if following then follow() end
 	end
 
 	function api:Hide()
 		if not running then return end
-		dragging = false
 		win.Visible = false
 	end
 
