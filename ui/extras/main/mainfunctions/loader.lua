@@ -68,7 +68,8 @@ local function tween(obj, props, time, style)
     TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint), props):Play()
 end
 
-local screen, card, cardScale, status, percent, bar, blur, snow, logo, renderer
+local screen, card, cardScale, status, percent, bar, blur, snow, logo, renderer, title
+local morphed, closing = false, false
 
 local function buildLogo(parent, size) -- the menu's two-tone snowflake
     local box = frame({ BackgroundTransparency = 1, Size = UDim2.fromOffset(540, 540), AnchorPoint = MID,
@@ -131,7 +132,8 @@ local function open()
             TextColor3 = color, TextXAlignment = align or Enum.TextXAlignment.Center,
             Position = UDim2.fromOffset(20, y), Size = UDim2.new(1, -40, 0, 18), Parent = card })
     end
-    label("Frost Client", 100, Enum.Font.GothamMedium, 17, C.Text)
+    title = label("Frost Client", 100, Enum.Font.GothamMedium, 17, C.Text)
+    title.AnchorPoint, title.Position, title.Size = MID, UDim2.fromOffset(150, 109), UDim2.fromOffset(120, 18)
     status = label("Starting...", 142, Enum.Font.Gotham, 12, C.Muted, Enum.TextXAlignment.Left)
     percent = label("0%", 142, Enum.Font.GothamMedium, 12, C.Accent, Enum.TextXAlignment.Right)
 
@@ -164,10 +166,15 @@ local function progress(message, alpha)
 end
 
 local function close()
-    if not screen then return end
+    if not screen or closing then return end
+    closing = true
     if card then
-        tween(card, { GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, -14) }, 0.3)
-        tween(cardScale, { Scale = 0.94 }, 0.3)
+        if morphed then -- the real menu is underneath, so fade in place
+            tween(card, { GroupTransparency = 1 }, 0.3)
+        else
+            tween(card, { GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, -14) }, 0.3)
+            tween(cardScale, { Scale = 0.94 }, 0.3)
+        end
     end
     if snow then
         for _, dot in ipairs(snow:GetChildren()) do tween(dot, { BackgroundTransparency = 1 }, 0.3) end
@@ -178,6 +185,42 @@ local function close()
     if blur then blur:Destroy() end
     screen:Destroy()
     screen = nil
+end
+
+-- the card grows into the menu's window: logo and name fly to the sidebar
+local function morph(window, s)
+    if not card then return false end
+    local TIME = 0.6
+    local holder = logo.Parent
+    renderer:Disconnect()
+    for _, child in ipairs(card:GetChildren()) do
+        if child:IsA("TextLabel") and child ~= title then
+            tween(child, { TextTransparency = 1 }, 0.2)
+        elseif child:IsA("Frame") and child ~= holder then -- progress bar
+            tween(child, { BackgroundTransparency = 1 }, 0.2)
+            tween(child:FindFirstChildOfClass("Frame"), { BackgroundTransparency = 1 }, 0.2)
+        end
+    end
+    for _, dot in ipairs(snow:GetChildren()) do tween(dot, { BackgroundTransparency = 1 }, TIME) end
+
+    local side = frame({ BackgroundColor3 = rgb(29, 34, 43), BackgroundTransparency = 1, ZIndex = 0,
+        Position = UDim2.fromOffset(6 * s, 6 * s), Size = UDim2.fromOffset(144 * s, (window.Y - 12) * s), Parent = card })
+    corner(side, 8 * s)
+
+    local nameWidth = title.TextBounds.X * 13 / 17 * s
+    title.Size = UDim2.fromOffset(title.TextBounds.X, 18)
+    tween(card, { Size = UDim2.fromOffset(window.X * s, window.Y * s) }, TIME)
+    tween(cardScale, { Scale = 1 }, TIME)
+    tween(card:FindFirstChildOfClass("UICorner"), { CornerRadius = UDim.new(0, 10 * s) }, TIME)
+    tween(holder, { Position = UDim2.fromOffset(35 * s, 34 * s), Size = UDim2.fromOffset(40 * s, 40 * s) }, TIME)
+    tween(logo:FindFirstChildOfClass("UIScale"), { Scale = 40 * s / 540 }, TIME)
+    tween(logo, { Rotation = logo.Rotation > 180 and 360 or 0 }, TIME)
+    tween(title, { Position = UDim2.fromOffset(63 * s + nameWidth / 2, 34 * s),
+        Size = UDim2.fromOffset(nameWidth, 18), TextSize = math.floor(13 * s + 0.5) }, TIME)
+    tween(side, { BackgroundTransparency = 0 }, TIME)
+    task.wait(TIME)
+    morphed = true
+    return true
 end
 
 local started = os.clock()
@@ -237,16 +280,20 @@ local function load()
 
     progress("Ready", 1)
     task.wait(math.max(0.5, MIN_TIME - (os.clock() - started)))
-    close() -- fade out first, so the menu's own open animation is seen
+
+    modules.morph, modules.reveal = morph, close
     local ok, err = pcall(chunks.ui, modules)
-    if not ok then error("Frost: ui.lua errored: " .. tostring(err), 0) end
+    if not ok then
+        if modules.cleanup then pcall(modules.cleanup) end -- remove the half-built UI
+        error("Frost: ui.lua errored: " .. tostring(err), 0)
+    end
 end
 
 local ok, err = pcall(load)
 env.FrostLoading = nil
-if not ok and status then
+if not ok and status and not morphed then
     status.Text, status.TextColor3 = "Failed to load (see console)", C.Bad
     task.wait(2)
 end
-close()
+if not (ok and morphed) then close() end -- after a morph, reveal() already closes it
 if not ok then error(err, 0) end
