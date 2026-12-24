@@ -43,6 +43,8 @@ Theme.LogoLight, Theme.LogoMid, Theme.LogoDim = rgb(154, 203, 207), rgb(124, 171
 Theme.Font, Theme.FontBold = Enum.Font.Gotham, Enum.Font.GothamMedium
 
 -- ====== HELPERS ======
+local connections, switchOffs = {}, {} -- undone when the menu is unloaded
+local function connect(signal, fn) table.insert(connections, signal:Connect(fn)) end
 local animations = true
 local animSpeed, animStyle = 1, "Slide"
 local function after(seconds, fn) return task.delay(seconds / animSpeed, fn) end
@@ -253,7 +255,7 @@ local function fit(smooth) -- shrinks the window on small screens
 	if smooth then tween(scale, { Scale = goal }, 0.4, QUINT) else scale.Scale = goal end
 end
 if workspace.CurrentCamera then
-	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+	connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), fit)
 end
 fit()
 
@@ -286,7 +288,7 @@ for i = 1, SNOW_COUNT do
 		speed = 0.02 + size * 0.012, sway = random:NextNumber(4, 18), phase = random:NextNumber(0, math.pi * 2),
 	}
 end
-RunService.RenderStepped:Connect(function(dt)
+connect(RunService.RenderStepped, function(dt)
 	if not snowLayer.Visible then return end
 	local now = os.clock()
 	for _, f in ipairs(flakes) do
@@ -316,13 +318,13 @@ local function stopHold() -- cancels holding a tab's dots
 		holdFill = nil
 	end
 end
-UserInputService.InputChanged:Connect(function(input)
+connect(UserInputService.InputChanged, function(input)
 	local kind = input.UserInputType
 	if drag and (kind == Enum.UserInputType.MouseMovement or kind == Enum.UserInputType.Touch) then
 		drag(input.Position)
 	end
 end)
-UserInputService.InputEnded:Connect(function(input)
+connect(UserInputService.InputEnded, function(input)
 	if not isPress(input) then return end
 	if dragRelease then dragRelease() end
 	drag, dragRelease = nil, nil
@@ -608,6 +610,41 @@ local function stack(p) -- a row that grows when its list or swatches open
 end
 
 local binds, capturing = {}, nil
+local modePopup
+
+local function closeModes()
+	if modePopup then
+		modePopup:Destroy()
+		modePopup = nil
+	end
+end
+
+local function openModes(chip, b) -- right-click menu on a keybind
+	closeModes()
+	local catcher = clickable({ Size = sc(1, 1), ZIndex = 30, Parent = main }) -- click outside to close
+	catcher:SetAttribute("Silent", true)
+	catcher.MouseButton1Click:Connect(closeModes)
+	catcher.MouseButton2Click:Connect(closeModes)
+	modePopup = catcher
+
+	local at = (chip.AbsolutePosition - main.AbsolutePosition) / scale.Scale
+	local x = math.clamp(at.X + chip.AbsoluteSize.X / scale.Scale - 100, 6, WINDOW.X - 106)
+	local y = at.Y + 24
+	if y + 86 > WINDOW.Y then y = at.Y - 90 end -- open upward near the bottom
+	local card = frame({ BackgroundColor3 = Theme.Sidebar, Position = px(x, y), Size = px(100, 86), Active = true,
+		Parent = catcher }, { corner(7), padding(4), list(2), create("UIStroke", { Color = Theme.Stroke }) })
+	for i, mode in ipairs({ "Hold", "Toggle", "Always" }) do
+		local picked = b.mode == mode
+		local item = clickable({ Text = mode, Font = picked and Theme.FontBold or Theme.Font,
+			TextColor3 = picked and Theme.Accent or Theme.Text, BackgroundColor3 = Theme.SurfaceHi,
+			BackgroundTransparency = 1, Size = u2(1, 0, 0, 24), LayoutOrder = i, Parent = card }, { corner(5) })
+		onHover(item, function(over) tween(item, { BackgroundTransparency = over and 0 or 1 }) end)
+		item.MouseButton1Click:Connect(function()
+			b.setMode(mode)
+			closeModes()
+		end)
+	end
+end
 local controls = {} -- every saveable control: controls[id] = { get, set }
 local function register(p, name, get, set)
 	local prefix = (p:GetAttribute("Id") or "") .. "/" .. name
@@ -642,8 +679,10 @@ local function checkbox(p, name, default, callback, bind)
 		label.Font = state and Theme.FontBold or Theme.Font
 		label:SetAttribute("Role", state and "bold" or "regular")
 	end
+	local sync -- keeps "Always" keybinds matched to the checkbox
 	local function set(value)
 		state = value
+		if sync then sync() end
 		render()
 		boxScale.Scale = 0.65
 		tween(boxScale, { Scale = 1 }, 0.35, BACK)
@@ -651,6 +690,11 @@ local function checkbox(p, name, default, callback, bind)
 	end
 	r.MouseButton1Click:Connect(function() set(not state) end)
 	render()
+	if p:GetAttribute("Id") and not p:GetAttribute("Id"):match("^Settings/") then
+		table.insert(switchOffs, function()
+			if state then set(false) end
+		end)
+	end
 	if not bind then
 		register(p, name, function() return state end, function(v)
 			if type(v) == "boolean" and v ~= state then set(v) end
@@ -679,14 +723,29 @@ local function checkbox(p, name, default, callback, bind)
 		pulse = play(chip, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
 			{ TextTransparency = 0.7 })
 	end)
-	chip.MouseButton2Click:Connect(function() -- switch Hold / Toggle
-		if b.press then return end
+	function sync()
+		if b.mode == "Always" and b.held ~= state then
+			b.held = state
+			b.onHold(state)
+		end
+	end
+	function b.setMode(mode)
+		if mode == b.mode then return end
 		if b.held then
 			b.held = false
 			b.onHold(false)
 		end
-		b.mode = b.mode == "Hold" and "Toggle" or "Hold"
+		b.mode = mode
 		b.render()
+		sync()
+	end
+	chip.MouseButton2Click:Connect(function()
+		if b.press then return end
+		if capturing then
+			capturing.render()
+			capturing = nil
+		end
+		openModes(chip, b)
 	end)
 	table.insert(binds, b)
 	register(p, name, function()
@@ -698,7 +757,8 @@ local function checkbox(p, name, default, callback, bind)
 			b.onHold(false)
 		end
 		local enum = v.keyType == "KeyCode" and Enum.KeyCode or Enum.UserInputType
-		b.key, b.mode = enum[v.key], v.mode
+		b.key = enum[v.key]
+		b.setMode(v.mode)
 		b.render()
 		if v.on ~= state then set(v.on) end
 	end)
@@ -845,6 +905,7 @@ local function button(p, name, callback)
 	onHover(btn, function(over) tween(btn, { BackgroundColor3 = over and Theme.Stroke or Theme.SurfaceHi }) end)
 	ripple(btn)
 	btn.MouseButton1Click:Connect(function() callback(true) end)
+	return btn
 end
 
 local function textbox(p, placeholder, callback)
@@ -859,6 +920,9 @@ local function textbox(p, placeholder, callback)
 		if enter then callback(box.Text) end
 	end)
 end
+
+local startCamera = workspace.CurrentCamera
+local startFov, startTime = startCamera and startCamera.FieldOfView, Lighting.ClockTime
 
 -- ====== TAB CONTENT (from the tabs/ folder) ======
 do
@@ -876,7 +940,7 @@ do
 end
 
 -- ====== SETTINGS TAB ======
-local toggleMenu -- set in SHOW / HIDE below
+local toggleMenu, unload -- set near the bottom
 local hotkeyOn = true
 do
 	-- right panel: HUD
@@ -897,6 +961,21 @@ do
 	slider(hud, "Blur intensity", 0, 40, blurAmount, function(v)
 		blurAmount = v
 		refreshBlur()
+	end)
+
+	-- unload: click twice, so it can't happen by accident
+	local unloadButton, armed
+	unloadButton = button(hud, "Unload UI", function()
+		if armed then
+			unload()
+			return
+		end
+		armed = true
+		unloadButton.Text = "Click again to unload"
+		task.delay(3, function()
+			armed = false
+			unloadButton.Text = "Unload UI"
+		end)
 	end)
 
 	-- left panel: configs
@@ -1366,6 +1445,7 @@ local function setVisible(show)
 		end
 	else
 		drag = nil
+		closeModes()
 		closeSettings()
 		tween(main, { Size = small })
 		after(0.16, function()
@@ -1376,12 +1456,31 @@ end
 
 function toggleMenu() setVisible(not visible) end
 
+function unload()
+	for _, b in ipairs(binds) do
+		if b.held then
+			b.held = false
+			b.onHold(false)
+		end
+	end
+	for _, off in ipairs(switchOffs) do
+		local ok, err = pcall(off)
+		if not ok then warn("Frost: a feature did not turn off: " .. tostring(err)) end
+	end
+	for _, c in ipairs(connections) do c:Disconnect() end
+	if startCamera and startFov then startCamera.FieldOfView = startFov end
+	Lighting.ClockTime = startTime
+	gui:Destroy()
+	blur:Destroy()
+	task.delay(2, function() clickSound:Destroy() end) -- let the last click finish
+end
+
 local function matches(b, input)
 	if b.key.EnumType == Enum.KeyCode then return input.KeyCode == b.key end
 	return input.UserInputType == b.key
 end
 
-UserInputService.InputBegan:Connect(function(input, processed)
+connect(UserInputService.InputBegan, function(input, processed)
 	if capturing then
 		local cancel = input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Escape
 			or input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1412,9 +1511,9 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	end
 end)
 
-UserInputService.InputEnded:Connect(function(input)
+connect(UserInputService.InputEnded, function(input)
 	for _, b in ipairs(binds) do
-		if b.held and matches(b, input) then
+		if b.held and b.mode ~= "Always" and matches(b, input) then
 			b.held = false
 			b.onHold(false)
 		end
