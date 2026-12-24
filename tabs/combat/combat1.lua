@@ -515,14 +515,10 @@ return function(ui, page, panel)
 
 		function pop.addHeader() -- built after the palette is sampled
 			local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 0 }, content)
-			local bar = mk("Frame", {
-				BackgroundColor3 = Pal.Accent, Position = UDim2.fromOffset(0, 4), Size = UDim2.fromOffset(3, 12),
-			}, h)
-			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
 			mk("TextLabel", {
 				Text = titleText, Font = Pal.Font, TextSize = 14, TextColor3 = Pal.Text, BackgroundTransparency = 1,
-				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(11, 0),
-				Size = UDim2.new(1, -11, 1, 0),
+				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(0, 0),
+				Size = UDim2.new(1, 0, 1, 0),
 			}, h)
 		end
 
@@ -600,10 +596,6 @@ return function(ui, page, panel)
 	-------- pop-out contents (built once; the menu's own controls, so config save/load covers them)
 	local aimPop = newPop("Aim Options")
 	ui.checkbox(aimPop.content, "Require Tool", false, set("RequireTool"))
-	ui.checkbox(aimPop.content, "Sticky Target", false, function(on)
-		S.Sticky = on
-		if not on then lockPlr = nil end
-	end)
 	ui.dropdown(aimPop.content, "Aim Method", { "Camera", "Mouse" }, "Camera", set("AimMethod"))
 	ui.dropdown(aimPop.content, "Target By", { "Closest to Cursor", "Distance", "Health" }, "Closest to Cursor",
 		set("TargetBy"))
@@ -706,7 +698,6 @@ return function(ui, page, panel)
 			local lit = g.hover or g.open
 			for _, p in ipairs(parts) do tw(p, { BackgroundColor3 = lit and Pal.Accent or Pal.Muted }, 0.18) end
 			tw(art, { Rotation = g.open and 60 or (g.hover and 30 or 0) }, 0.35, Enum.EasingStyle.Back)
-			if clickable then tw(btn, { BackgroundTransparency = lit and 0 or 1 }, 0.18) end
 		end
 		if clickable then
 			btn.MouseEnter:Connect(function()
@@ -787,14 +778,10 @@ return function(ui, page, panel)
 		local top = started[col] and 12 or 0
 		started[col] = true
 		local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16 + top), LayoutOrder = nextRow() }, col)
-		local bar = mk("Frame", {
-			BackgroundColor3 = Pal.Accent, Position = UDim2.fromOffset(0, top + 2), Size = UDim2.fromOffset(3, 12),
-		}, f)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
 		mk("TextLabel", {
 			Text = string.upper(name), Font = Pal.Font, TextSize = 11, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
-			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(10, top),
-			Size = UDim2.new(1, -10, 0, 16),
+			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(0, top),
+			Size = UDim2.new(1, 0, 0, 16),
 		}, f)
 	end
 
@@ -829,13 +816,11 @@ return function(ui, page, panel)
 		r.MouseEnter:Connect(function()
 			g.hover = true
 			g.refresh()
-			tw(r, { BackgroundTransparency = 0.45 })
 			tw(label, { Position = UDim2.fromOffset(12, 0), TextColor3 = Pal.Text })
 		end)
 		r.MouseLeave:Connect(function()
 			g.hover = false
 			g.refresh()
-			tw(r, { BackgroundTransparency = 1 })
 			tw(label, { Position = UDim2.fromOffset(9, 0), TextColor3 = Pal.Muted })
 		end)
 		r.MouseButton1Click:Connect(function() pop.toggle(r) end)
@@ -860,6 +845,11 @@ return function(ui, page, panel)
 	end
 	if not chip then warn("[Frost aim] keybind chip not found; assuming Hold mode.") end
 
+	checkRow(colA, "Sticky Aim", false, function(on)
+		S.Sticky = on
+		if not on then lockPlr = nil end
+	end)
+
 	header(colA, "Tuning")
 	gearRow(colA, "Prediction", predPop)
 	gearRow(colA, "Smoothness", smoothPop)
@@ -874,4 +864,43 @@ return function(ui, page, panel)
 	checkRow(colB, "Forcefield Check", false, set("ForceFieldCheck"))
 	checkRow(colB, "Knocked Check (Zee Hood)", false, set("KnockedCheck"))
 	checkRow(colB, "Health Check", false, set("HealthCheck"), nil, healthPop)
+
+	-------- check marks: the menu draws its tick as a text glyph (off-centre, thin). Each box here gets a drawn
+	-- tick instead, in the menu's Background color, that fades with the original glyph so every animation is kept
+	local function drawCheck(box, tick)
+		local art = mk("Frame", {
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(96, 96),
+		}, box)
+		mk("UIScale", { Scale = 18 / 96 }, art)
+		local parts = {}
+		local function line(x1, y1, x2, y2)
+			x1, y1, x2, y2 = x1 * 4, y1 * 4, x2 * 4, y2 * 4
+			local dx, dy = x2 - x1, y2 - y1
+			local f = mk("Frame", {
+				BackgroundColor3 = Pal.Background, BackgroundTransparency = tick.TextTransparency,
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+				Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 13, 13),
+				Rotation = math.deg(math.atan2(dy, dx)),
+			}, art)
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, f)
+			parts[#parts + 1] = f
+		end
+		line(5.5, 12.5, 10, 17)
+		line(10, 17, 18.5, 7)
+		tick:GetPropertyChangedSignal("TextTransparency"):Connect(function()
+			for _, p in ipairs(parts) do p.BackgroundTransparency = tick.TextTransparency end
+		end)
+	end
+	local function styleChecks(root)
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text == "\u{2713}" and not d:GetAttribute("Drawn") then
+				d:SetAttribute("Drawn", true)
+				d.Visible = false
+				drawCheck(d.Parent, d)
+			end
+		end
+	end
+	styleChecks(body)
+	for _, p in ipairs(pops) do styleChecks(p.content) end
 end
