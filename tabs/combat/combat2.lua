@@ -117,6 +117,14 @@ local function mk(class, props, parent)
 	return o
 end
 
+-- Friendly players (set in the Player List) are never targeted. Read live on every call: the Player List may load
+-- after this module and may replace the table, so do not cache it.
+local function isFriendly(plr)
+	local okE, genv = pcall(getgenv)
+	local st = okE and type(genv) == "table" and genv.FROST_PLAYER_STATUS
+	return type(st) == "table" and st[plr.UserId] == "Friendly"
+end
+
 return function(ui, page, panel)
 	local running = true
 	local conns = {}
@@ -195,6 +203,8 @@ return function(ui, page, panel)
 			local result = "ok"
 			if hum.Health <= 0 or (S.KnockedCheck and isKnocked(char)) then
 				result = "skip"
+			elseif isFriendly(plr) then
+				result = "block"
 			elseif S.TeamCheck and plr.Team ~= nil and plr.Team == player.Team then
 				result = "block"
 			elseif S.ForceFieldCheck and char:FindFirstChildOfClass("ForceField") then
