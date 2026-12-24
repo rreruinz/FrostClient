@@ -1,6 +1,6 @@
 --[[
 	Frost Client - ui/players/playerlist.lua
-	A separate, draggable Player List window in the Frost theme: search, List / Grid view, a row per player with a
+	A separate, draggable Player List window in the Frost theme: search, a row per player with a
 	status badge, and a detail card (avatar, name, User ID, Team, Status, Teleport / Spectate / Unspectate / Fling)
 	for the selected player.
 
@@ -12,8 +12,8 @@
 	  Gui   = the menu's ScreenGui. When given, the window lives inside it, so the menu's theme switch and font
 	          switch recolor this window too, and unloading the menu removes it. Without it the window makes its own.
 
-	Statuses (None / Friend / Enemy / Priority) are kept per UserId in getgenv().FROST_PLAYER_STATUS, so other
-	modules can read them, e.g. getgenv().FROST_PLAYER_STATUS[player.UserId] == "Friend".
+	Statuses (Target / Friendly, or nil for neutral) are kept per UserId in getgenv().FROST_PLAYER_STATUS, so other
+	modules can read them, e.g. getgenv().FROST_PLAYER_STATUS[player.UserId] == "Friendly".
 ]]
 
 local Players = game:GetService("Players")
@@ -33,12 +33,12 @@ local DEFAULT_THEME = {
 }
 
 local WINDOW = Vector2.new(740, 480)
-local STATUS_COLOR = { Friend = rgb(120, 196, 140), Enemy = rgb(228, 122, 122), Priority = rgb(222, 166, 92) }
+local STATUS_COLOR = { Target = rgb(212, 112, 118), Friendly = rgb(118, 156, 214) } -- calm red, calm blue
 local FLING_MAX = 3 -- seconds before a fling gives up
 local FLING_DONE_SPEED = 150 -- studs/s: once the target moves this fast the fling counts as done
 
 -- BEGIN PURE
-local STATUSES = { "None", "Friend", "Enemy", "Priority" }
+local STATUSES = { "Target", "Friendly" }
 
 local function trim(s)
 	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -68,6 +68,14 @@ end
 
 local function tw(obj, props, time, style)
 	TweenService:Create(obj, TweenInfo.new(time or 0.14, style or Enum.EasingStyle.Quad), props):Play()
+end
+
+-- grows a UIScale from "from" back to full size
+local function pop(scale, from, wait, time)
+	scale.Scale = from
+	task.delay(wait or 0, function()
+		tw(scale, { Scale = 1 }, time or 0.32, Enum.EasingStyle.Back)
+	end)
 end
 
 local function mk(class, props, parent)
@@ -111,19 +119,12 @@ local function arc(cx, cy, r, from, to) -- degrees, clockwise from the right
 	return points
 end
 
-local function box(x, y, w) -- small rounded square
-	return { x + 1.5, y, x + w - 1.5, y, x + w, y + 1.5, x + w, y + w - 1.5, x + w - 1.5, y + w, x + 1.5, y + w,
-		x, y + w - 1.5, x, y + 1.5, x + 1.5, y }
-end
-
 local EYE_TOP, EYE_BOTTOM = arc(12, 15.64, 10.64, 200, 340), arc(12, 8.36, 10.64, 20, 160)
 local ICONS = {
 	users = { arc(9, 8, 3.5, 0, 360), arc(9, 20, 6, 180, 360), arc(15.5, 8, 3.5, -75, 75), arc(15.5, 20, 6, 295, 360) },
 	user = { arc(12, 8, 4.5, 0, 360), arc(12, 22, 8, 180, 360) },
 	search = { arc(10.5, 10.5, 6.5, 0, 360), { 15.5, 15.5, 20.5, 20.5 } },
 	close = { { 6, 6, 18, 18 }, { 18, 6, 6, 18 } },
-	list = { { 9, 6, 20, 6 }, { 9, 12, 20, 12 }, { 9, 18, 20, 18 }, { 4, 6, 4.1, 6 }, { 4, 12, 4.1, 12 }, { 4, 18, 4.1, 18 } },
-	grid = { box(3, 3, 7), box(14, 3, 7), box(3, 14, 7), box(14, 14, 7) },
 	chevron = { { 6, 9, 12, 15, 18, 9 } },
 	teleport = { arc(12, 10, 7, 150, 390), { 5.94, 13.5, 12, 21.5, 18.06, 13.5 }, arc(12, 10, 2.5, 0, 360) },
 	spectate = { EYE_TOP, EYE_BOTTOM, arc(12, 12, 3, 0, 360) },
@@ -147,6 +148,11 @@ return function(ctx)
 	end
 	local statusOf = (env and type(env.FROST_PLAYER_STATUS) == "table") and env.FROST_PLAYER_STATUS or {}
 	if env then env.FROST_PLAYER_STATUS = statusOf end
+	for id, st in pairs(statusOf) do -- names used by the earlier version
+		if st == "Friend" then statusOf[id] = "Friendly"
+		elseif st == "Enemy" then statusOf[id] = "Target"
+		elseif st == "Priority" then statusOf[id] = nil end
+	end
 
 	local gui, ownGui = ctx.Gui, false
 	if typeof(gui) ~= "Instance" or not gui.Parent then
@@ -274,8 +280,14 @@ return function(ctx)
 		Size = UDim2.fromOffset(28, 28),
 	}, header)
 	local closeIcon = icon(closeBtn, "close", 16, T.Muted, UDim2.fromScale(0.5, 0.5))
-	closeBtn.MouseEnter:Connect(function() closeIcon.color(T.Text) end)
-	closeBtn.MouseLeave:Connect(function() closeIcon.color(T.Muted) end)
+	closeBtn.MouseEnter:Connect(function()
+		closeIcon.color(T.Text)
+		tw(closeIcon.holder, { Rotation = 90 }, 0.25, Enum.EasingStyle.Back)
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		closeIcon.color(T.Muted)
+		tw(closeIcon.holder, { Rotation = 0 }, 0.25)
+	end)
 
 	mk("Frame", {
 		BackgroundColor3 = T.Stroke, BackgroundTransparency = 0.5, Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 0, 1),
@@ -324,40 +336,21 @@ return function(ctx)
 	local leftCard = card(1, 0.6, -5)
 	local rightCard = card(2, 0.4, -5)
 
-	-- left top bar: search + List / Grid
+	-- left top bar: search
 	local topBar = mk("Frame", {
 		BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 10), Size = UDim2.new(1, -20, 0, 30),
 	}, leftCard)
 	local search = mk("TextBox", {
 		PlaceholderText = "Search player...", PlaceholderColor3 = T.Muted, Text = "", ClearTextOnFocus = false,
 		Font = T.Font, TextSize = 12, TextColor3 = T.Text, TextXAlignment = Enum.TextXAlignment.Left,
-		BackgroundColor3 = T.Surface, Size = UDim2.new(1, -116, 1, 0),
+		BackgroundColor3 = T.Surface, Size = UDim2.fromScale(1, 1),
 	}, topBar)
 	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, search)
 	mk("UIPadding", { PaddingLeft = UDim.new(0, 32), PaddingRight = UDim.new(0, 10) }, search)
-	icon(topBar, "search", 14, T.Muted, UDim2.fromOffset(17, 15), 3)
+	local searchIcon = icon(topBar, "search", 14, T.Muted, UDim2.fromOffset(17, 15), 3)
+	search.Focused:Connect(function() searchIcon.color(T.Accent) end)
+	search.FocusLost:Connect(function() searchIcon.color(T.Muted) end)
 	stroke(search, T.Stroke, 0.6)
-
-	local seg = mk("Frame", {
-		BackgroundColor3 = T.Surface, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.fromOffset(104, 30),
-	}, topBar)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, seg)
-	stroke(seg, T.Stroke, 0.6)
-	local segPill = mk("Frame", {
-		BackgroundColor3 = T.SurfaceHi, Position = UDim2.fromOffset(3, 3), Size = UDim2.new(0.5, -4, 1, -6),
-	}, seg)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, segPill)
-	local segBtns = {}
-	local segIcons = {}
-	for i, name in ipairs({ "List", "Grid" }) do
-		segBtns[name] = mk("TextButton", {
-			Text = name, AutoButtonColor = false, BackgroundTransparency = 1, Font = T.FontBold, TextSize = 11,
-			TextColor3 = i == 1 and T.Text or T.Muted, Position = UDim2.fromScale((i - 1) * 0.5, 0), Size = UDim2.fromScale(0.5, 1), ZIndex = 2,
-		}, seg)
-		mk("UIPadding", { PaddingLeft = UDim.new(0, 14) }, segBtns[name])
-		segIcons[name] = icon(seg, name:lower(), 12, i == 1 and T.Accent or T.Muted,
-			UDim2.new((i - 1) * 0.5, 13, 0.5, 0), 3)
-	end
 
 	local function scroller()
 		local s = mk("ScrollingFrame", {
@@ -370,12 +363,8 @@ return function(ctx)
 		}, s)
 		return s
 	end
-	local listScroll, gridScroll = scroller(), scroller()
+	local listScroll = scroller()
 	mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, listScroll)
-	mk("UIGridLayout", {
-		CellSize = UDim2.fromOffset(104, 122), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder,
-	}, gridScroll)
-	gridScroll.Visible = false
 
 	---------------------------------------------------------------- right card: placeholder + detail
 	local placeholder = label(rightCard, "Select a player", UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), T.FontBold, 12, T.Muted,
@@ -401,6 +390,7 @@ return function(ctx)
 	}, top)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bigAvatar)
 	stroke(bigAvatar, T.Accent, 0.3)
+	local avatarPop = mk("UIScale", { Scale = 1 }, bigAvatar)
 	local dName = label(top, "", UDim2.fromOffset(78, 14), UDim2.new(1, -78, 0, 18), T.FontBold, 14, T.Text)
 	local dUser = label(top, "", UDim2.fromOffset(78, 34), UDim2.new(1, -78, 0, 16), T.Font, 12, T.Muted)
 	divider(2)
@@ -427,7 +417,17 @@ return function(ctx)
 	}, statusWrap)
 	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, stHead)
 	stroke(stHead, T.Stroke, 0.6)
-	local stValue = label(stHead, "None", UDim2.fromOffset(10, 0), UDim2.new(1, -34, 1, 0), T.Font, 12, T.Muted)
+	local stDot = mk("Frame", {
+		BackgroundColor3 = T.Muted, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0),
+		Size = UDim2.fromOffset(8, 8),
+	}, stHead)
+	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, stDot)
+	local stValue = label(stHead, "Neutral", UDim2.fromOffset(26, 0), UDim2.new(1, -50, 1, 0), T.FontBold, 12, T.Muted)
+	local function showStatus(st)
+		stValue.Text = badgeText(st)
+		tw(stValue, { TextColor3 = STATUS_COLOR[st] or T.Muted }, 0.2)
+		tw(stDot, { BackgroundColor3 = STATUS_COLOR[st] or T.Muted }, 0.2)
+	end
 	local stArrow = icon(stHead, "chevron", 14, T.Muted, UDim2.new(1, -16, 0.5, 0))
 	local stMenu = mk("Frame", {
 		BackgroundColor3 = T.Surface, Size = UDim2.new(1, 0, 0, 0), ClipsDescendants = true, Visible = false, LayoutOrder = 3,
@@ -438,10 +438,10 @@ return function(ctx)
 	}, stMenu)
 	mk("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, stMenu)
 
-	-- action buttons (2 x 2)
-	local grid = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 68), LayoutOrder = 7 }, detail)
+	-- action buttons (icons only)
+	local grid = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 7 }, detail)
 	mk("UIGridLayout", {
-		CellSize = UDim2.new(0.5, -4, 0, 30), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+		CellSize = UDim2.new(0.25, -6, 0, 34), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder,
 	}, grid)
 	local noteLbl = label(detail, "", UDim2.fromScale(0, 0), UDim2.new(1, 0, 0, 16), T.Font, 11, T.Muted)
 	noteLbl.LayoutOrder = 8
@@ -464,18 +464,21 @@ return function(ctx)
 		local b = mk("TextButton", {
 			Text = "", AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, LayoutOrder = order,
 		}, grid)
-		local content = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, b)
-		mk("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
-			HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center,
-		}, content)
-		local art = icon(content, text:lower(), 13, T.Accent, UDim2.new())
-		art.holder.LayoutOrder = 1
-		local caption = mk("TextLabel", {
-			BackgroundTransparency = 1, Text = text, Font = T.FontBold, TextSize = 12, TextColor3 = T.Text,
-			AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 16), LayoutOrder = 2,
-		}, content)
-		buttonArt[text] = { icon = art, caption = caption }
+		local art = icon(b, text:lower(), 16, T.Accent, UDim2.fromScale(0.5, 0.5))
+		buttonArt[text] = art
+		local press = mk("UIScale", { Scale = 1 }, b)
+		local iconPop = mk("UIScale", { Scale = 1 }, art.holder)
+		b.MouseButton1Down:Connect(function()
+			if not b:GetAttribute("Off") then tw(press, { Scale = 0.9 }, 0.08) end
+		end)
+		b.MouseButton1Up:Connect(function() tw(press, { Scale = 1 }, 0.3, Enum.EasingStyle.Back) end)
+		b.MouseEnter:Connect(function()
+			if not b:GetAttribute("Off") then tw(iconPop, { Scale = 1.25 }, 0.25, Enum.EasingStyle.Back) end
+		end)
+		b.MouseLeave:Connect(function()
+			tw(iconPop, { Scale = 1 }, 0.2)
+			tw(press, { Scale = 1 }, 0.2)
+		end)
 		mk("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
 		b.MouseEnter:Connect(function()
 			if not b:GetAttribute("Off") then tw(b, { BackgroundColor3 = T.Stroke }) end
@@ -494,7 +497,6 @@ return function(ctx)
 	local entries = {} -- [userId] = entry
 	local ranked = {}
 	local selectedId = nil
-	local mode = "List"
 	local query = ""
 
 	local thumbCache = {}
@@ -536,6 +538,7 @@ return function(ctx)
 			badge.Text = badgeText(st)
 			badge.BackgroundColor3, badge.BackgroundTransparency = T.SurfaceHi, 0.5
 			badge.TextColor3 = STATUS_COLOR[st] or T.Muted
+			bstroke.Color = STATUS_COLOR[st] or T.Stroke
 			bstroke.Transparency = 0.3
 		end
 	end
@@ -547,12 +550,9 @@ return function(ctx)
 	local function paintEntry(e)
 		local c = baseColor(e)
 		tw(e.row, { BackgroundColor3 = c })
-		tw(e.tile, { BackgroundColor3 = c })
 		local outline = selectedId == e.id and 0.35 or 1
 		tw(e.rowStroke, { Transparency = outline })
-		tw(e.tileStroke, { Transparency = outline })
 		paintBadge(e.rowBadge, e.rowBadgeStroke, e)
-		paintBadge(e.tileBadge, e.tileBadgeStroke, e)
 	end
 
 	local function refreshCount()
@@ -562,7 +562,8 @@ return function(ctx)
 	local function applyFilter()
 		for _, e in pairs(entries) do
 			local show = matchesFilter(query, e.display, e.user)
-			e.row.Visible, e.tile.Visible = show, show
+			if show and not e.row.Visible then pop(e.pop, 0.9) end
+			e.row.Visible = show
 		end
 	end
 
@@ -571,7 +572,7 @@ return function(ctx)
 		for _, e in pairs(entries) do ranked[#ranked + 1] = e end
 		table.sort(ranked, function(a, b) return a.key < b.key end)
 		for i, e in ipairs(ranked) do
-			e.row.LayoutOrder, e.tile.LayoutOrder = i, i
+			e.row.LayoutOrder = i
 		end
 	end
 
@@ -598,8 +599,7 @@ return function(ctx)
 		for name, b in pairs(buttons) do
 			local off = isSelf and name ~= "Unspectate"
 			b:SetAttribute("Off", off)
-			buttonArt[name].caption.TextTransparency = off and 0.6 or 0
-			buttonArt[name].icon.fade(off and 0.6 or 0)
+			buttonArt[name].fade(off and 0.6 or 0)
 		end
 		stHead:SetAttribute("Off", isSelf)
 		stValue.TextTransparency = isSelf and 0.6 or 0
@@ -613,9 +613,7 @@ return function(ctx)
 		dUser.Text = "@" .. plr.Name
 		dId.Text = tostring(plr.UserId)
 		dTeam.Text = plr.Team and plr.Team.Name or "None"
-		local st = statusOf[e.id] or "None"
-		stValue.Text = st
-		stValue.TextColor3 = STATUS_COLOR[st] or T.Muted
+		showStatus(statusOf[e.id])
 		setSelfMode(plr == player)
 	end
 
@@ -628,6 +626,11 @@ return function(ctx)
 		if e then
 			paintEntry(e)
 			fillDetail(e)
+			if old ~= id then -- slide the card in
+				detail.Position = UDim2.fromOffset(24, 0)
+				tw(detail, { Position = UDim2.new() }, 0.3, Enum.EasingStyle.Quint)
+				pop(avatarPop, 0.5, 0.05, 0.4)
+			end
 			detail.Visible, placeholder.Visible, emptyIcon.holder.Visible = true, false, false
 		else
 			selectedId = nil
@@ -635,24 +638,38 @@ return function(ctx)
 		end
 	end
 
+	local items = {}
 	for i, st in ipairs(STATUSES) do
 		local item = mk("TextButton", {
 			Text = st, AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, BackgroundTransparency = 1,
-			Font = T.Font, TextSize = 12, TextColor3 = STATUS_COLOR[st] or T.Muted, TextXAlignment = Enum.TextXAlignment.Left,
+			Font = T.FontBold, TextSize = 12, TextColor3 = STATUS_COLOR[st], TextXAlignment = Enum.TextXAlignment.Left,
 			Size = UDim2.new(1, 0, 0, 24), LayoutOrder = i,
 		}, stMenu)
 		mk("UICorner", { CornerRadius = UDim.new(0, 5) }, item)
-		mk("UIPadding", { PaddingLeft = UDim.new(0, 6) }, item)
-		item.MouseEnter:Connect(function() tw(item, { BackgroundTransparency = 0 }) end)
-		item.MouseLeave:Connect(function() tw(item, { BackgroundTransparency = 1 }) end)
+		local inset = mk("UIPadding", { PaddingLeft = UDim.new(0, 22) }, item)
+		local d = mk("Frame", {
+			BackgroundColor3 = STATUS_COLOR[st], AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -16, 0.5, 0),
+			Size = UDim2.fromOffset(8, 8),
+		}, item)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, d)
+		items[i] = item
+		item.MouseEnter:Connect(function()
+			tw(item, { BackgroundTransparency = 0 })
+			tw(inset, { PaddingLeft = UDim.new(0, 27) })
+		end)
+		item.MouseLeave:Connect(function()
+			tw(item, { BackgroundTransparency = 1 })
+			tw(inset, { PaddingLeft = UDim.new(0, 22) })
+		end)
 		item.MouseButton1Click:Connect(function()
 			click()
 			local e = selectedId and entries[selectedId]
 			if e and e.plr ~= player then
-				statusOf[e.id] = st ~= "None" and st or nil
-				stValue.Text = st
-				stValue.TextColor3 = STATUS_COLOR[st] or T.Muted
+				-- picking the current status again clears it
+				statusOf[e.id] = statusOf[e.id] ~= st and st or nil
+				showStatus(statusOf[e.id])
 				paintEntry(e)
+				pop(e.badgePop, 0.5)
 			end
 			expandMenu(false)
 		end)
@@ -661,6 +678,12 @@ return function(ctx)
 		if stHead:GetAttribute("Off") then return end
 		click()
 		expandMenu(not menuOpen)
+		if menuOpen then
+			for i, item in ipairs(items) do
+				item.TextTransparency = 1
+				task.delay(i * 0.06, function() tw(item, { TextTransparency = 0 }, 0.2) end)
+			end
+		end
 	end)
 
 	---------------------------------------------------------------- actions
@@ -771,35 +794,21 @@ return function(ctx)
 		label(row, "@" .. e.user, UDim2.fromOffset(50, 23), UDim2.new(1, -140, 0, 14), T.Font, 11, T.Muted)
 		e.rowBadge, e.rowBadgeStroke = makeBadge(row, Vector2.new(1, 0.5), UDim2.new(1, -10, 0.5, 0))
 		e.row, e.rowStroke = row, stroke(row, T.Accent, 1)
+		e.pop = mk("UIScale", { Scale = 1 }, row)
+		e.badgePop = mk("UIScale", { Scale = 1 }, e.rowBadge)
+		local avPop = mk("UIScale", { Scale = 1 }, av)
+		row.MouseEnter:Connect(function() tw(avPop, { Scale = 1.12 }, 0.25, Enum.EasingStyle.Back) end)
+		row.MouseLeave:Connect(function() tw(avPop, { Scale = 1 }, 0.2) end)
 		loadThumb(e.id, av)
 
-		-- grid tile
-		local tile = mk("TextButton", {
-			Text = "", AutoButtonColor = false, BackgroundColor3 = T.Surface,
-		}, gridScroll)
-		mk("UICorner", { CornerRadius = UDim.new(0, 8) }, tile)
-		local tav = mk("ImageLabel", {
-			BackgroundColor3 = T.SurfaceHi, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10),
-			Size = UDim2.fromOffset(56, 56),
-		}, tile)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, tav)
-		label(tile, e.display, UDim2.fromOffset(6, 72), UDim2.new(1, -12, 0, 16), T.FontBold, 11, T.Text, Enum.TextXAlignment.Center)
-		label(tile, "@" .. e.user, UDim2.fromOffset(6, 88), UDim2.new(1, -12, 0, 14), T.Font, 10, T.Muted, Enum.TextXAlignment.Center)
-		e.tileBadge, e.tileBadgeStroke = makeBadge(tile, Vector2.new(0.5, 1), UDim2.new(0.5, 0, 1, -8))
-		e.tile, e.tileStroke = tile, stroke(tile, T.Accent, 1)
-		loadThumb(e.id, tav)
-
-		for _, pair in ipairs({ { row, "row" }, { tile, "tile" } }) do
-			local obj = pair[1]
-			obj.MouseEnter:Connect(function()
-				if selectedId ~= e.id then tw(obj, { BackgroundColor3 = T.Surface:Lerp(T.SurfaceHi, 0.5) }) end
-			end)
-			obj.MouseLeave:Connect(function() tw(obj, { BackgroundColor3 = baseColor(e) }) end)
-			obj.MouseButton1Click:Connect(function()
-				click()
-				selectPlayer(e.id)
-			end)
-		end
+		row.MouseEnter:Connect(function()
+			if selectedId ~= e.id then tw(row, { BackgroundColor3 = T.Surface:Lerp(T.SurfaceHi, 0.5) }) end
+		end)
+		row.MouseLeave:Connect(function() tw(row, { BackgroundColor3 = baseColor(e) }) end)
+		row.MouseButton1Click:Connect(function()
+			click()
+			selectPlayer(e.id)
+		end)
 
 		e.conns[#e.conns + 1] = plr:GetPropertyChangedSignal("Team"):Connect(function()
 			if selectedId == e.id then dTeam.Text = plr.Team and plr.Team.Name or "None" end
@@ -808,7 +817,7 @@ return function(ctx)
 		entries[e.id] = e
 		paintEntry(e)
 		e.row.Visible = matchesFilter(query, e.display, e.user)
-		e.tile.Visible = e.row.Visible
+		pop(e.pop, 0.85)
 		resort()
 		refreshCount()
 	end
@@ -818,8 +827,8 @@ return function(ctx)
 		if not e then return end
 		if selectedId == e.id then selectPlayer(nil) end
 		for _, c in ipairs(e.conns) do c:Disconnect() end
-		e.row:Destroy()
-		e.tile:Destroy()
+		tw(e.pop, { Scale = 0 }, 0.18)
+		task.delay(0.19, function() e.row:Destroy() end)
 		entries[e.id] = nil
 		resort()
 		refreshCount()
@@ -834,24 +843,11 @@ return function(ctx)
 	end)
 	refreshCount()
 
-	---------------------------------------------------------------- search + mode
+	---------------------------------------------------------------- search
 	search:GetPropertyChangedSignal("Text"):Connect(function()
 		query = search.Text
 		applyFilter()
 	end)
-
-	local function setMode(m)
-		if mode == m then return end
-		mode = m
-		listScroll.Visible, gridScroll.Visible = m == "List", m == "Grid"
-		tw(segPill, { Position = m == "List" and UDim2.fromOffset(3, 3) or UDim2.new(0.5, 1, 0, 3) }, 0.2, Enum.EasingStyle.Quint)
-		for name, b in pairs(segBtns) do
-			tw(b, { TextColor3 = name == m and T.Text or T.Muted })
-			segIcons[name].color(name == m and T.Accent or T.Muted)
-		end
-	end
-	segBtns.List.MouseButton1Click:Connect(function() click() setMode("List") end)
-	segBtns.Grid.MouseButton1Click:Connect(function() click() setMode("Grid") end)
 
 	---------------------------------------------------------------- show / hide / unload
 	local api = {}
@@ -863,6 +859,9 @@ return function(ctx)
 		local goal = fitScale()
 		winScale.Scale = goal * 0.92
 		tw(winScale, { Scale = goal }, 0.28, Enum.EasingStyle.Back)
+		for i, e in ipairs(ranked) do
+			pop(e.pop, 0.8, math.min(i, 10) * 0.035)
+		end
 		refreshCount()
 	end
 
@@ -891,7 +890,7 @@ return function(ctx)
 		return shown
 	end
 
-	-- "None" / "Friend" / "Enemy" / "Priority" for a Player
+	-- "None" / "Target" / "Friendly" for a Player
 	function api:GetStatus(plr)
 		return statusOf[plr.UserId] or "None"
 	end
