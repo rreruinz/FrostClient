@@ -446,7 +446,7 @@ return function(ui, page, panel)
 		return function(v) S[key] = v end
 	end
 
-	local main = ui.panel(page, 1, "Aim Assist") -- the existing empty panel, retitled: the ONE background
+	local main = ui.panel(page, 1, "Aim Assist") -- the existing empty left panel: the ONE background
 	menuGui = main:FindFirstAncestorOfClass("ScreenGui")
 	mainFrame = main:FindFirstAncestor("Main") or (menuGui and menuGui:FindFirstChild("Main"))
 	if not mainFrame then
@@ -457,7 +457,7 @@ return function(ui, page, panel)
 	conns[#conns + 1] = menuGui.Destroying:Connect(cleanup)
 	local mainScale = mainFrame:FindFirstChildOfClass("UIScale") or { Scale = 1 }
 
-	-- colors are sampled from the menu itself, so theme / font switching keeps working on everything built here
+	-- colors and font are sampled from the menu itself, so theme / font switching keeps working on everything here
 	local title = main:FindFirstChildOfClass("TextLabel")
 	local mainStroke = mainFrame:FindFirstChildOfClass("UIStroke")
 	local Pal = {
@@ -467,9 +467,12 @@ return function(ui, page, panel)
 		Muted = title and title.TextColor3 or Color3.fromRGB(139, 149, 165),
 		Font = title and title.Font or Enum.Font.Gotham,
 	}
-	Pal.Text, Pal.SurfaceHi = Pal.Muted, Pal.Stroke -- replaced from a real dropdown below
-	local mainId = main:GetAttribute("Id") or (page.frame.Name .. "/Aim Assist")
-	local baseOrder = title and title.LayoutOrder or 0
+	Pal.Text, Pal.SurfaceHi, Pal.Accent = Pal.Muted, Pal.Stroke, Pal.Muted -- replaced from real controls below
+	local baseOrder = 0
+	if title then
+		baseOrder = title.LayoutOrder
+		title.Visible = false -- no "Main" / "Aim Assist" caption; the sections carry the titles
+	end
 
 	local clickSnd = SoundService:FindFirstChild("FrostClick")
 	local function click()
@@ -507,12 +510,21 @@ return function(ui, page, panel)
 		local layout = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
 		mk("UIPadding", {
 			PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
-			PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+			PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
 		}, content)
-		mk("TextLabel", {
-			Text = titleText, Font = Pal.Font, TextSize = 12, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
-			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 0,
-		}, content)
+
+		function pop.addHeader() -- built after the palette is sampled
+			local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 0 }, content)
+			local bar = mk("Frame", {
+				BackgroundColor3 = Pal.Accent, Position = UDim2.fromOffset(0, 4), Size = UDim2.fromOffset(3, 12),
+			}, h)
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+			mk("TextLabel", {
+				Text = titleText, Font = Pal.Font, TextSize = 14, TextColor3 = Pal.Text, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(11, 0),
+				Size = UDim2.new(1, -11, 1, 0),
+			}, h)
+		end
 
 		local function place()
 			if not pop.anchor then return end
@@ -600,17 +612,6 @@ return function(ui, page, panel)
 		{ "Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Closest", "Randomized" }, "Head",
 		set("AimPart"))
 
-	-- real Text / SurfaceHi colors, read from a dropdown the menu just made
-	for _, d in ipairs(aimPop.content:GetDescendants()) do
-		if d:IsA("TextButton") and d.BackgroundTransparency == 0 then
-			local current = d:FindFirstChildWhichIsA("TextLabel")
-			if current then
-				Pal.Text, Pal.SurfaceHi = current.TextColor3, d.BackgroundColor3
-				break
-			end
-		end
-	end
-
 	local fovPop = newPop("FOV Options")
 	ui.slider(fovPop.content, "Radius", 10, 800, S.FovPx, set("FovPx"))
 	ui.colorPicker(fovPop.content, "Outline Color", S.FovColor, set("FovColor"))
@@ -637,54 +638,142 @@ return function(ui, page, panel)
 	ui.slider(distPop.content, "Min Distance", 0, 5000, S.MinDist, set("MinDist"))
 	ui.slider(distPop.content, "Max Distance", 0, 5000, S.MaxDist, set("MaxDist"))
 
-	-------- the gear: four bars, a disc and a hole, drawn so it themes and rotates like the menu's icons
-	local function buildGear(parent)
-		local g = { hover = false, open = false }
-		local btn = mk("TextButton", {
-			Text = "", AutoButtonColor = false, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(22, 22),
+	-- Text and SurfaceHi from a dropdown the menu just made; Accent from a slider bar's gradient
+	for _, d in ipairs(aimPop.content:GetDescendants()) do
+		if d:IsA("TextButton") and d.BackgroundTransparency == 0 then
+			local current = d:FindFirstChildWhichIsA("TextLabel")
+			if current then
+				Pal.Text, Pal.SurfaceHi = current.TextColor3, d.BackgroundColor3
+				break
+			end
+		end
+	end
+	for _, d in ipairs(fovPop.content:GetDescendants()) do
+		if d:IsA("UIGradient") then
+			local points = d.Color.Keypoints
+			Pal.Accent = points[#points].Value
+			break
+		end
+	end
+	for _, p in ipairs(pops) do p.addHeader() end
+
+	-------- the gear: the same drawing as the menu's own Settings icon (gear outline + ring), so it matches
+	local function buildGear(parent, clickable)
+		local g = { hover = false, open = false, clickable = clickable }
+		local btn = mk(clickable and "TextButton" or "Frame", {
+			BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(26, 24),
 		}, parent)
+		if clickable then
+			btn.Text, btn.AutoButtonColor = "", false
+		end
+		mk("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
 		local art = mk("Frame", {
 			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(16, 16),
+			Size = UDim2.fromOffset(96, 96),
 		}, btn)
+		mk("UIScale", { Scale = 17 / 96 }, art) -- drawn large, scaled down, so the edges stay smooth
 		local parts = {}
-		for i = 0, 3 do
-			local bar = mk("Frame", {
-				BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-				Size = UDim2.fromOffset(16, 3), Rotation = i * 45,
+		local function line(x1, y1, x2, y2)
+			x1, y1, x2, y2 = x1 * 4, y1 * 4, x2 * 4, y2 * 4
+			local dx, dy = x2 - x1, y2 - y1
+			local f = mk("Frame", {
+				BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+				Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 9, 9),
+				Rotation = math.deg(math.atan2(dy, dx)),
 			}, art)
-			mk("UICorner", { CornerRadius = UDim.new(0, 1) }, bar)
-			parts[#parts + 1] = bar
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, f)
+			parts[#parts + 1] = f
 		end
-		local disc = mk("Frame", {
-			BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(11, 11),
-		}, art)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, disc)
-		parts[#parts + 1] = disc
-		local hole = mk("Frame", {
-			BackgroundColor3 = Pal.Sidebar, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(4, 4),
-		}, art)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, hole)
+		for i = 0, 15 do -- ring
+			local a, b = i / 16 * math.pi * 2, (i + 1) / 16 * math.pi * 2
+			line(12 + math.cos(a) * 3, 12 + math.sin(a) * 3, 12 + math.cos(b) * 3, 12 + math.sin(b) * 3)
+		end
+		local points = {} -- six teeth
+		for i = 0, 5 do
+			for _, p in ipairs({ { -19, 7.6 }, { -12, 10.5 }, { 12, 10.5 }, { 19, 7.6 } }) do
+				local a = math.rad(i * 60 - 90 + p[1])
+				points[#points + 1] = { 12 + math.cos(a) * p[2], 12 + math.sin(a) * p[2] }
+			end
+		end
+		for i, p in ipairs(points) do
+			local n = points[i % #points + 1]
+			line(p[1], p[2], n[1], n[2])
+		end
 
 		function g.refresh()
 			local lit = g.hover or g.open
-			for _, p in ipairs(parts) do tw(p, { BackgroundColor3 = lit and Pal.Text or Pal.Muted }, 0.15) end
-			tw(art, { Rotation = g.open and 45 or (g.hover and 30 or 0) }, 0.3, Enum.EasingStyle.Back)
+			for _, p in ipairs(parts) do tw(p, { BackgroundColor3 = lit and Pal.Accent or Pal.Muted }, 0.18) end
+			tw(art, { Rotation = g.open and 60 or (g.hover and 30 or 0) }, 0.35, Enum.EasingStyle.Back)
+			if clickable then tw(btn, { BackgroundTransparency = lit and 0 or 1 }, 0.18) end
 		end
-		btn.MouseEnter:Connect(function()
-			g.hover = true
-			g.refresh()
-		end)
-		btn.MouseLeave:Connect(function()
-			g.hover = false
-			g.refresh()
-		end)
+		if clickable then
+			btn.MouseEnter:Connect(function()
+				g.hover = true
+				g.refresh()
+			end)
+			btn.MouseLeave:Connect(function()
+				g.hover = false
+				g.refresh()
+			end)
+		end
 		g.btn = btn
 		return g
 	end
+
+	-------- layout: ONE panel, two inner columns when the page is free, one column when the right panel is used
+	local body = mk("Frame", {
+		BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = baseOrder + 1,
+	}, main)
+	local bodyLayout = mk("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 16), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, body)
+	local function newCol(index)
+		local c = mk("Frame", {
+			BackgroundTransparency = 1, Size = UDim2.new(0.5, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = index,
+		}, body)
+		mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, c)
+		return c
+	end
+	local colA, colB = newCol(1), newCol(2)
+
+	local function relayout(wide)
+		bodyLayout.FillDirection = wide and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+		bodyLayout.Padding = UDim.new(0, wide and 16 or 4)
+		for _, c in ipairs({ colA, colB }) do
+			c.Size = wide and UDim2.new(0.5, -8, 0, 0) or UDim2.new(1, 0, 0, 0)
+		end
+	end
+
+	-- the tab's right panel ("Extra") is hidden while nothing has been put in it, and the aim panel takes the full
+	-- width; if another file fills it later, everything goes back to two panels automatically
+	local leftCol, rightCol = page.columns[1], page.columns[2]
+	local function rightEmpty()
+		for _, p in ipairs(rightCol:GetChildren()) do
+			if p:IsA("GuiObject") then
+				local n = 0
+				for _, c in ipairs(p:GetChildren()) do
+					if c:IsA("GuiObject") then n += 1 end
+				end
+				if n > 1 then return false end -- more than just its caption
+			end
+		end
+		return true
+	end
+	local function layoutColumns()
+		if not running then return end
+		local empty = rightEmpty()
+		rightCol.Visible = not empty
+		leftCol.Size = empty and UDim2.new(1, 0, 0, 0) or UDim2.new(0.5, -3, 0, 0)
+		relayout(empty)
+	end
+	layoutColumns()
+	conns[#conns + 1] = rightCol.DescendantAdded:Connect(function()
+		task.defer(layoutColumns)
+	end)
 
 	-------- rows
 	local order = baseOrder
@@ -693,52 +782,67 @@ return function(ui, page, panel)
 		return order
 	end
 
-	local firstSection = true
-	local function header(name) -- section title with a divider above it
-		if not firstSection then
-			mk("Frame", { BackgroundColor3 = Pal.Stroke, Size = UDim2.new(1, 0, 0, 1), LayoutOrder = nextRow() }, main)
-		end
-		firstSection = false
+	local started = {}
+	local function header(col, name) -- accent tick + small caps title; extra air above every section but the first
+		local top = started[col] and 12 or 0
+		started[col] = true
+		local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16 + top), LayoutOrder = nextRow() }, col)
+		local bar = mk("Frame", {
+			BackgroundColor3 = Pal.Accent, Position = UDim2.fromOffset(0, top + 2), Size = UDim2.fromOffset(3, 12),
+		}, f)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
 		mk("TextLabel", {
-			Text = name, Font = Pal.Font, TextSize = 12, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
-			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = nextRow(),
-		}, main)
+			Text = string.upper(name), Font = Pal.Font, TextSize = 11, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(10, top),
+			Size = UDim2.new(1, -10, 0, 16),
+		}, f)
 	end
 
 	-- a menu checkbox with an optional gear to its right
-	local function checkRow(name, default, callback, bind, pop)
-		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextRow() }, main)
-		local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -26, 1, 0) }, r)
-		h:SetAttribute("Id", mainId)
+	local function checkRow(col, name, default, callback, bind, pop)
+		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextRow() }, col)
+		local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -32, 1, 0) }, r)
+		h:SetAttribute("Id", page.frame.Name .. "/Aim Assist")
 		ui.checkbox(h, name, default, callback, bind)
 		if pop then
-			local g = buildGear(r)
+			local g = buildGear(r, true)
 			pop.gear = g
 			g.btn.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
 		end
 		return h
 	end
 
-	-- a plain label that opens a pop-out
-	local function gearRow(name, pop)
+	-- a row-shaped button (label + gear) that opens a pop-out
+	local function gearRow(col, name, pop)
 		local r = mk("TextButton", {
-			Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24),
-			LayoutOrder = nextRow(),
-		}, main)
+			Text = "", AutoButtonColor = false, BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 28), LayoutOrder = nextRow(),
+		}, col)
+		mk("UICorner", { CornerRadius = UDim.new(0, 7) }, r)
 		local label = mk("TextLabel", {
 			Text = name, Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
-			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, -30, 1, 0),
+			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -44, 1, 0),
 		}, r)
-		local g = buildGear(r)
+		local g = buildGear(r, false)
+		g.btn.Position = UDim2.new(1, -3, 0.5, 0)
 		pop.gear = g
-		r.MouseEnter:Connect(function() tw(label, { Position = UDim2.fromOffset(3, 0) }) end)
-		r.MouseLeave:Connect(function() tw(label, { Position = UDim2.fromOffset(0, 0) }) end)
-		r.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
-		g.btn.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
+		r.MouseEnter:Connect(function()
+			g.hover = true
+			g.refresh()
+			tw(r, { BackgroundTransparency = 0.45 })
+			tw(label, { Position = UDim2.fromOffset(12, 0), TextColor3 = Pal.Text })
+		end)
+		r.MouseLeave:Connect(function()
+			g.hover = false
+			g.refresh()
+			tw(r, { BackgroundTransparency = 1 })
+			tw(label, { Position = UDim2.fromOffset(9, 0), TextColor3 = Pal.Muted })
+		end)
+		r.MouseButton1Click:Connect(function() pop.toggle(r) end)
 	end
 
-	header("Aim")
-	local aimHolder = checkRow("Aim Assist", false, function(on)
+	header(colA, "Aim")
+	local aimHolder = checkRow(colA, "Aim Assist", false, function(on)
 		S.Enabled = on
 		if not on then resetLock() end
 	end, {
@@ -756,18 +860,18 @@ return function(ui, page, panel)
 	end
 	if not chip then warn("[Frost aim] keybind chip not found; assuming Hold mode.") end
 
-	header("FOV")
-	checkRow("Show FOV", false, set("ShowFov"), nil, fovPop)
+	header(colA, "Tuning")
+	gearRow(colA, "Prediction", predPop)
+	gearRow(colA, "Smoothness", smoothPop)
+	gearRow(colA, "Distance", distPop)
 
-	header("Checks")
-	checkRow("Visible Check", false, set("VisibleCheck"))
-	checkRow("Team Check", false, set("TeamCheck"))
-	checkRow("Forcefield Check", false, set("ForceFieldCheck"))
-	checkRow("Knocked Check (Zee Hood)", false, set("KnockedCheck"))
-	checkRow("Health Check", false, set("HealthCheck"), nil, healthPop)
+	header(colB, "FOV")
+	checkRow(colB, "Show FOV", false, set("ShowFov"), nil, fovPop)
 
-	header("Tuning")
-	gearRow("Prediction", predPop)
-	gearRow("Smoothness", smoothPop)
-	gearRow("Distance", distPop)
+	header(colB, "Checks")
+	checkRow(colB, "Visible Check", false, set("VisibleCheck"))
+	checkRow(colB, "Team Check", false, set("TeamCheck"))
+	checkRow(colB, "Forcefield Check", false, set("ForceFieldCheck"))
+	checkRow(colB, "Knocked Check (Zee Hood)", false, set("KnockedCheck"))
+	checkRow(colB, "Health Check", false, set("HealthCheck"), nil, healthPop)
 end
