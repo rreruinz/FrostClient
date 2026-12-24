@@ -12,7 +12,7 @@ local TweenService = game:GetService("TweenService")
 local MarketplaceService = game:GetService("MarketplaceService")
 
 -- ====== SETTINGS ======
-local MAIN_URL = "" -- raw GitHub URL of the Frost Client main script. NOT SET: fill this in.
+local MAIN_URL = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/main/mainfunctions/mainiscool/main.lua"
 local AUTO_DECLINE = 30 -- seconds before the popup closes itself as "No"
 local FLAG = "FrostPopupOpen"
 
