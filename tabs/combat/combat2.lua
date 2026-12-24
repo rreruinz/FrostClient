@@ -1337,21 +1337,36 @@ return function(ui, page, panel)
 		return order
 	end
 
-	local started = false
-	local function header(name)
-		local top = started and 12 or 0
-		started = true
-		local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16 + top), LayoutOrder = nextRow() }, main)
+	-- two columns side by side inside the panel (same idea as combat1's Aim | FOV columns)
+	local body = mk("Frame", {
+		BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = baseOrder + 1,
+	}, main)
+	mk("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder,
+	}, body)
+	local function newCol(index)
+		local c = mk("Frame", {
+			BackgroundTransparency = 1, Size = UDim2.new(0.5, -5, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = index,
+		}, body)
+		mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, c)
+		return c
+	end
+	local colT, colS = newCol(1), newCol(2)
+
+	local function header(col, name)
+		local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = nextRow() }, col)
 		mk("TextLabel", {
 			Text = string.upper(name), Font = Pal.Font, TextSize = 11, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
-			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(0, top),
+			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(0, 0),
 			Size = UDim2.new(1, 0, 0, 16),
 		}, f)
 	end
 
 	-- a menu checkbox with an optional gear to its right
-	local function checkRow(name, idName, default, callback, bind, pop)
-		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextRow() }, main)
+	local function checkRow(col, name, idName, default, callback, bind, pop)
+		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextRow() }, col)
 		local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, pop and -32 or 0, 1, 0) }, r)
 		h:SetAttribute("Id", page.frame.Name .. "/" .. idName)
 		ui.checkbox(h, name, default, callback, bind)
@@ -1364,11 +1379,11 @@ return function(ui, page, panel)
 	end
 
 	-- a row-shaped button (label + gear) that opens a pop-out
-	local function gearRow(name, pop)
+	local function gearRow(col, name, pop)
 		local r = mk("TextButton", {
 			Text = "", AutoButtonColor = false, BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 0, 28), LayoutOrder = nextRow(),
-		}, main)
+		}, col)
 		mk("UICorner", { CornerRadius = UDim.new(0, 7) }, r)
 		local label = mk("TextLabel", {
 			Text = name, Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
@@ -1400,8 +1415,8 @@ return function(ui, page, panel)
 		return nil
 	end
 
-	header("Triggerbot")
-	local trigHolder = checkRow("Triggerbot", "Triggerbot", false, function(on)
+	header(colT, "Triggerbot")
+	local trigHolder = checkRow(colT, "Trigger", "Triggerbot", false, function(on)
 		Tr.Enabled = on
 		if not on then
 			stopFiring()
@@ -1410,27 +1425,29 @@ return function(ui, page, panel)
 	end, {
 		key = Enum.KeyCode.T, mode = "Toggle",
 		onHold = function(down) trigHeld = down end,
-	}, trigPop)
+	})
 	trigChip = findChip(trigHolder)
 	if not trigChip then warn("[Frost combat2] triggerbot keybind chip not found; assuming Toggle mode.") end
-	checkRow("Kill Chain (Zee Hood)", "Trigger Extras", false, set(Tr, "KillChain"))
-	gearRow("Timing", timingPop)
-	gearRow("Detection", detectPop)
-	gearRow("Checks", trigChecksPop)
+	checkRow(colT, "Kill Chain", "Trigger Extras", false, set(Tr, "KillChain")) -- zee hood only
+	gearRow(colT, "Options", trigPop)
+	gearRow(colT, "Timing", timingPop)
+	gearRow(colT, "Detection", detectPop)
+	gearRow(colT, "Checks", trigChecksPop)
 
-	header("Silent Aim")
-	local siHolder = checkRow("Silent Aim", "Silent Aim", false, function(on)
+	header(colS, "Silent Aim")
+	local siHolder = checkRow(colS, "Silent", "Silent Aim", false, function(on)
 		Si.Enabled = on
 		if not on then resetSilent() end
 	end, {
 		key = Enum.KeyCode.V, mode = "Toggle",
 		onHold = function(down) siHeld = down end,
-	}, siPop)
+	})
 	siChip = findChip(siHolder)
 	if not siChip then warn("[Frost combat2] silent aim keybind chip not found; assuming Toggle mode.") end
-	checkRow("Show Silent FOV", "Silent FOV", false, set(Si, "ShowFov"), nil, siFovPop)
-	gearRow("Prediction", siPredPop)
-	gearRow("Checks", siChecksPop)
+	checkRow(colS, "Show FOV", "Silent FOV", false, set(Si, "ShowFov"), nil, siFovPop)
+	gearRow(colS, "Options", siPop)
+	gearRow(colS, "Prediction", siPredPop)
+	gearRow(colS, "Checks", siChecksPop)
 
 	-------- check marks: draw a tick in place of the menu's glyph (same as combat1)
 	local function drawCheck(box, tick)
@@ -1467,7 +1484,7 @@ return function(ui, page, panel)
 			end
 		end
 	end
-	styleChecks(main)
+	styleChecks(body)
 	for _, p in ipairs(pops) do styleChecks(p.content) end
 
 	---------------------------------------------------------------- silent FOV circle (own ScreenGui)
