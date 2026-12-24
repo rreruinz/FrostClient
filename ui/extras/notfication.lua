@@ -11,7 +11,7 @@
 local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 
-local WIDTH, HEIGHT = 228, 54
+local WIDTH, HEIGHT = 270, 66
 local SIDE, TOP, BOTTOM = 16, 64, 16 -- TOP clears Roblox's own buttons
 local HOLD_TIME = 2
 local NEAR = 240 -- how close (pixels) before a corner starts blinking
@@ -155,15 +155,17 @@ return function(ctx)
 	mk("UIStroke", { Color = T.Stroke, Transparency = 0.3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, card)
 	local scale = mk("UIScale", { Scale = 1 }, card)
 
-	local logo = buildLogo(card, T, 30, UDim2.fromOffset(27, HEIGHT / 2))
-	local function line(str, y, font, size, color)
+	-- header: logo, app name, time. The message sits underneath.
+	local logo = buildLogo(card, T, 18, UDim2.fromOffset(21, 19))
+	local function line(str, position, size, font, textSize, color, align)
 		mk("TextLabel", {
-			BackgroundTransparency = 1, Text = str, Font = font, TextSize = size, TextColor3 = color,
-			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(50, y), Size = UDim2.new(1, -58, 0, 16),
+			BackgroundTransparency = 1, Text = str, Font = font, TextSize = textSize, TextColor3 = color,
+			TextXAlignment = align or Enum.TextXAlignment.Left, Position = position, Size = size,
 		}, card)
 	end
-	line("Frost Client", 11, T.FontBold, 13, T.Text)
-	line("This is a preview", 28, T.Font, 12, T.Muted)
+	line("Frost Client", UDim2.fromOffset(36, 11), UDim2.new(1, -90, 0, 16), T.FontBold, 12, T.Text)
+	line("now", UDim2.new(1, -52, 0, 11), UDim2.fromOffset(40, 16), T.Font, 11, T.Muted, Enum.TextXAlignment.Right)
+	line("This is a preview of a notification", UDim2.fromOffset(12, 38), UDim2.new(1, -24, 0, 18), T.Font, 13, T.Text)
 
 	local fill = mk("Frame", { -- fills while held, same colors as the menu's sliders
 		BackgroundColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, 0),
