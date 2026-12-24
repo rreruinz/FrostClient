@@ -11,7 +11,7 @@
 local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 
-local WIDTH, HEIGHT = 250, 66
+local WIDTH, HEIGHT = 228, 54
 local SIDE, TOP, BOTTOM = 16, 64, 16 -- TOP clears Roblox's own buttons
 local HOLD_TIME = 2
 local NEAR = 240 -- how close (pixels) before a corner starts blinking
@@ -35,6 +35,43 @@ end
 
 local function round(parent, radius)
 	mk("UICorner", { CornerRadius = UDim.new(0, radius) }, parent)
+end
+
+-- the menu's two-tone snowflake, drawn large and scaled down
+local function buildLogo(parent, T, size, position)
+	local art = mk("Frame", {
+		BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = position,
+		Size = UDim2.fromOffset(540, 540),
+	}, parent)
+	mk("UIScale", { Scale = size / 540 }, art)
+	local function block(x, y, w, h, rotation, color)
+		round(mk("Frame", {
+			BackgroundColor3 = color, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(270 + x, 270 + y),
+			Size = UDim2.fromOffset(w, h), Rotation = rotation,
+		}, art), 5)
+	end
+	local function arm(degrees, color, start, originY, pointedBase)
+		local a = math.rad(degrees)
+		local function along(u, w, h, turn)
+			block(math.cos(a) * u, originY + math.sin(a) * u, w, h, degrees + turn, color)
+		end
+		along((start + 237) / 2, 237 - start, 56, 0)
+		along(237, 40, 40, 45)
+		if pointedBase then along(start, 40, 40, 45) end
+		for _, turn in ipairs({ -60, 60 }) do
+			local b = math.rad(degrees + turn)
+			block(math.cos(a) * 140 + math.cos(b) * 52, originY + math.sin(a) * 140 + math.sin(b) * 52,
+				108, 36, degrees + turn, color)
+		end
+	end
+	local light, mid, dim = T.LogoLight or T.Accent, T.LogoMid or T.Accent, T.LogoDim or T.AccentDim
+	arm(-90, dim, 58, 0, true); arm(90, dim, 58, 0, true)
+	arm(-30, light, 40, 8); arm(30, light, 40, -8)
+	arm(-150, mid, 40, 8); arm(150, dim, 40, -8)
+	block(32, 0, 34, 48, 0, light)
+	block(-32, -12, 34, 24, 0, mid)
+	block(-32, 12, 34, 24, 0, dim)
+	return art
 end
 
 return function(ctx)
@@ -110,7 +147,7 @@ return function(ctx)
 
 	---------------------------------------------------------------- card
 	local card = mk("TextButton", {
-		Name = "Notification", Text = "", AutoButtonColor = false, BackgroundColor3 = T.Sidebar,
+		Name = "Notification", Text = "", AutoButtonColor = false, BackgroundColor3 = T.Background,
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = offscreen(corner), Size = UDim2.fromOffset(WIDTH, HEIGHT),
 		ClipsDescendants = true, Visible = false, ZIndex = 30,
 	}, gui)
@@ -118,29 +155,28 @@ return function(ctx)
 	mk("UIStroke", { Color = T.Stroke, Transparency = 0.3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, card)
 	local scale = mk("UIScale", { Scale = 1 }, card)
 
-	mk("Frame", {
-		BackgroundColor3 = T.Accent, Position = UDim2.fromOffset(10, 14), Size = UDim2.fromOffset(3, HEIGHT - 28),
-	}, card)
+	local logo = buildLogo(card, T, 30, UDim2.fromOffset(27, HEIGHT / 2))
 	local function line(str, y, font, size, color)
 		mk("TextLabel", {
 			BackgroundTransparency = 1, Text = str, Font = font, TextSize = size, TextColor3 = color,
-			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(23, y), Size = UDim2.new(1, -30, 0, 18),
+			TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(50, y), Size = UDim2.new(1, -58, 0, 16),
 		}, card)
 	end
-	line("Frost Client", 14, T.FontBold, 14, T.Text)
-	line("This is a preview", 34, T.Font, 12, T.Muted)
+	line("Frost Client", 11, T.FontBold, 13, T.Text)
+	line("This is a preview", 28, T.Font, 12, T.Muted)
 
-	local fill = mk("Frame", { -- fills while held
-		BackgroundColor3 = T.Accent, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
-		Size = UDim2.fromOffset(0, 3),
+	local fill = mk("Frame", { -- fills while held, same colors as the menu's sliders
+		BackgroundColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, 0),
+		Size = UDim2.fromOffset(0, 2),
 	}, card)
+	mk("UIGradient", { Color = ColorSequence.new(T.AccentDim, T.Accent) }, fill)
 	local filling
 
 	local function release()
 		holdId += 1
 		pressInput = nil
 		if filling then filling:Cancel() end
-		tw(fill, { Size = UDim2.fromOffset(0, 3) }, 0.15)
+		tw(fill, { Size = UDim2.fromOffset(0, 2) }, 0.15)
 		tw(scale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
 		if not dragging then return end
 		dragging = false
@@ -156,7 +192,7 @@ return function(ctx)
 		release()
 		pressInput, pressAt = input, input.Position
 		local id = holdId
-		filling = tw(fill, { Size = UDim2.new(1, 0, 0, 3) }, HOLD_TIME, Enum.EasingStyle.Linear)
+		filling = tw(fill, { Size = UDim2.new(1, -20, 0, 2) }, HOLD_TIME, Enum.EasingStyle.Linear)
 		task.delay(HOLD_TIME, function()
 			if id ~= holdId or not shown then return end
 			dragging = true
@@ -198,6 +234,8 @@ return function(ctx)
 		if shown then return end
 		shown = true
 		card.Position, card.Visible = offscreen(corner), true
+		logo.Rotation = -120
+		tw(logo, { Rotation = 0 }, 0.6, Enum.EasingStyle.Back)
 		tw(card, { Position = at(spot(corner)) }, 0.4, Enum.EasingStyle.Back)
 	end
 
