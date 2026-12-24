@@ -130,8 +130,6 @@ local ICONS = {
 	spectate = { EYE_TOP, EYE_BOTTOM, arc(12, 12, 3, 0, 360) },
 	unspectate = { EYE_TOP, EYE_BOTTOM, arc(12, 12, 3, 0, 360), { 4, 4, 20, 20 } },
 	fling = { { 13, 2, 4, 14, 11, 14, 10, 22, 20, 10, 13, 10, 13, 2 } },
-	id = { { 9, 4, 7, 20 }, { 17, 4, 15, 20 }, { 4, 9, 20, 9 }, { 4, 15, 20, 15 } },
-	team = { { 5, 21, 5, 4, 18, 4, 15, 9, 18, 14, 5, 14 } },
 }
 
 return function(ctx)
@@ -245,14 +243,10 @@ return function(ctx)
 
 	-- header: icon, title, count, close
 	local header = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), Active = true }, win)
-	local headTile = mk("Frame", {
-		BackgroundColor3 = T.SurfaceHi, Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(28, 28),
-	}, header)
-	mk("UICorner", { CornerRadius = UDim.new(0, 8) }, headTile)
-	icon(headTile, "users", 18, T.Accent, UDim2.fromScale(0.5, 0.5))
+	icon(header, "users", 16, T.Accent, UDim2.fromOffset(24, 22))
 
 	local titleRow = mk("Frame", {
-		BackgroundTransparency = 1, Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -100, 1, 0),
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -92, 1, 0),
 	}, header)
 	mk("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Center,
@@ -272,7 +266,6 @@ return function(ctx)
 	}, titleRow)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, countPill)
 	mk("UIPadding", { PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, countPill)
-	stroke(countPill, T.Stroke, 0.2)
 
 	local closeBtn = mk("TextButton", {
 		Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Font = T.FontBold, TextSize = 12,
@@ -289,9 +282,6 @@ return function(ctx)
 		tw(closeIcon.holder, { Rotation = 0 }, 0.25)
 	end)
 
-	mk("Frame", {
-		BackgroundColor3 = T.Stroke, BackgroundTransparency = 0.5, Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 0, 1),
-	}, win)
 
 	-- dragging by the header
 	local dragging, dragStart, startPos = false, Vector2.zero, win.Position
@@ -330,7 +320,6 @@ return function(ctx)
 			BackgroundColor3 = T.Sidebar, Size = UDim2.new(w, off, 1, 0), LayoutOrder = order,
 		}, body)
 		mk("UICorner", { CornerRadius = UDim.new(0, 8) }, c)
-		stroke(c, T.Stroke, 0.5)
 		return c
 	end
 	local leftCard = card(1, 0.6, -5)
@@ -350,7 +339,6 @@ return function(ctx)
 	local searchIcon = icon(topBar, "search", 14, T.Muted, UDim2.fromOffset(17, 15), 3)
 	search.Focused:Connect(function() searchIcon.color(T.Accent) end)
 	search.FocusLost:Connect(function() searchIcon.color(T.Muted) end)
-	stroke(search, T.Stroke, 0.6)
 
 	local function scroller()
 		local s = mk("ScrollingFrame", {
@@ -378,32 +366,22 @@ return function(ctx)
 	}, detail)
 	mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, detail)
 
-	local function divider(order)
-		return mk("Frame", {
-			BackgroundColor3 = T.Stroke, BackgroundTransparency = 0.5, Size = UDim2.new(1, 0, 0, 1), LayoutOrder = order,
-		}, detail)
-	end
-
 	local top = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 64), LayoutOrder = 1 }, detail)
 	local bigAvatar = mk("ImageLabel", {
 		BackgroundColor3 = T.SurfaceHi, Size = UDim2.fromOffset(64, 64),
 	}, top)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bigAvatar)
-	stroke(bigAvatar, T.Accent, 0.3)
 	local avatarPop = mk("UIScale", { Scale = 1 }, bigAvatar)
 	local dName = label(top, "", UDim2.fromOffset(78, 14), UDim2.new(1, -78, 0, 18), T.FontBold, 14, T.Text)
 	local dUser = label(top, "", UDim2.fromOffset(78, 34), UDim2.new(1, -78, 0, 16), T.Font, 12, T.Muted)
-	divider(2)
 
-	local function infoRow(order, name, iconName)
+	local function infoRow(order, name)
 		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order }, detail)
-		icon(r, iconName, 13, T.Accent, UDim2.new(0, 7, 0.5, 0))
-		label(r, name, UDim2.fromOffset(20, 0), UDim2.new(0.4, -20, 1, 0), T.Font, 12, T.Muted)
+		label(r, name, UDim2.fromScale(0, 0), UDim2.new(0.4, 0, 1, 0), T.Font, 12, T.Muted)
 		return label(r, "", UDim2.fromScale(0.4, 0), UDim2.new(0.6, 0, 1, 0), T.FontBold, 12, T.Text, Enum.TextXAlignment.Right)
 	end
-	local dId = infoRow(3, "User ID", "id")
-	local dTeam = infoRow(4, "Team", "team")
-	divider(5)
+	local dId = infoRow(3, "User ID")
+	local dTeam = infoRow(4, "Team")
 
 	-- status dropdown (grows inline, same pattern as the menu's dropdowns)
 	local statusWrap = mk("Frame", {
@@ -416,7 +394,6 @@ return function(ctx)
 		Text = "", AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 2,
 	}, statusWrap)
 	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, stHead)
-	stroke(stHead, T.Stroke, 0.6)
 	local stDot = mk("Frame", {
 		BackgroundColor3 = T.Muted, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0),
 		Size = UDim2.fromOffset(8, 8),
@@ -464,7 +441,7 @@ return function(ctx)
 		local b = mk("TextButton", {
 			Text = "", AutoButtonColor = false, BackgroundColor3 = T.SurfaceHi, LayoutOrder = order,
 		}, grid)
-		local art = icon(b, text:lower(), 16, T.Accent, UDim2.fromScale(0.5, 0.5))
+		local art = icon(b, text:lower(), 15, T.Muted, UDim2.fromScale(0.5, 0.5))
 		buttonArt[text] = art
 		local press = mk("UIScale", { Scale = 1 }, b)
 		local iconPop = mk("UIScale", { Scale = 1 }, art.holder)
@@ -528,18 +505,14 @@ return function(ctx)
 	end
 
 	local function paintBadge(badge, bstroke, e)
+		local st = statusOf[e.id]
+		bstroke.Transparency = 1
+		badge.BackgroundTransparency = 1
 		if e.plr == player then
-			badge.Text = "You"
-			badge.BackgroundColor3, badge.BackgroundTransparency = T.Text, 0
-			badge.TextColor3 = T.Background
-			bstroke.Transparency = 1
+			badge.Text, badge.TextColor3, badge.Visible = "You", T.Muted, true
 		else
-			local st = statusOf[e.id]
-			badge.Text = badgeText(st)
-			badge.BackgroundColor3, badge.BackgroundTransparency = T.SurfaceHi, 0.5
-			badge.TextColor3 = STATUS_COLOR[st] or T.Muted
-			bstroke.Color = STATUS_COLOR[st] or T.Stroke
-			bstroke.Transparency = 0.3
+			badge.Text, badge.TextColor3 = badgeText(st), STATUS_COLOR[st] or T.Muted
+			badge.Visible = STATUS_COLOR[st] ~= nil -- neutral players get no badge
 		end
 	end
 
@@ -550,7 +523,7 @@ return function(ctx)
 	local function paintEntry(e)
 		local c = baseColor(e)
 		tw(e.row, { BackgroundColor3 = c })
-		local outline = selectedId == e.id and 0.35 or 1
+		local outline = selectedId == e.id and 0.7 or 1
 		tw(e.rowStroke, { Transparency = outline })
 		paintBadge(e.rowBadge, e.rowBadgeStroke, e)
 	end
