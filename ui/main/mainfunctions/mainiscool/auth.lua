@@ -1,54 +1,87 @@
 --[[
-    Frost Client - auth.lua (run THIS file; it runs loader.lua after a successful login)
-    Standalone: has its own copy of the loader's theme, snowflake logo and helpers.
+    Frost Client - key system (run THIS file; it runs loader.lua after a successful login)
+    Same layout and theme as ui.lua.
 ]]
-
 if not game:IsLoaded() then game.Loaded:Wait() end
 
-local BASE = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/"
-local LOADER_URL = BASE .. "ui/extras/main/mainfunctions/loader.lua"
+-- ====== SETTINGS ======
+local API_URL = "https://frostclientauth.vercel.app"
+local LOADER_URL = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/extras/main/mainfunctions/loader.lua"
+local CLICK_SOUND = "rbxassetid://15675059323"
+local WINDOW = Vector2.new(460, 320)
 
-local env = (getgenv and getgenv()) or _G
-if env.FrostAuthRunning or env.FrostLoading then return end
-if game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("FrostClient") then
-    return warn("Frost: already loaded")
-end
-env.FrostAuthRunning = true
-
--- ====== SHARED LOOK (copied from loader.lua) ======
+local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
-local rgb = Color3.fromRGB
-local C = {
-    Background = rgb(24, 28, 36), Surface = rgb(34, 40, 50), SurfaceHi = rgb(43, 50, 63), Stroke = rgb(56, 65, 80),
-    Text = rgb(222, 228, 235), Muted = rgb(139, 149, 165), Accent = rgb(132, 177, 168), AccentDim = rgb(70, 108, 106),
-    Light = rgb(154, 203, 207), Mid = rgb(124, 171, 180), Dim = rgb(91, 125, 139), Bad = rgb(228, 122, 122),
-}
-local MID = Vector2.new(0.5, 0.5)
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local SoundService = game:GetService("SoundService")
+local HttpService = game:GetService("HttpService")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local env = (getgenv and getgenv()) or _G
 
-local function make(class, props)
+if env.FrostLoading or playerGui:FindFirstChild("FrostAuth") then return end
+if playerGui:FindFirstChild("FrostClient") then return warn("Frost: already loaded") end
+
+-- ====== THEME + HELPERS ======
+local rgb, px, sc, u2 = Color3.fromRGB, UDim2.fromOffset, UDim2.fromScale, UDim2.new
+local MID, WHITE = Vector2.new(0.5, 0.5), Color3.new(1, 1, 1)
+local QUINT, BACK = Enum.EasingStyle.Quint, Enum.EasingStyle.Back
+local Theme = {
+    Background = rgb(24, 28, 36), Sidebar = rgb(29, 34, 43), Surface = rgb(34, 40, 50),
+    SurfaceHi = rgb(43, 50, 63), Stroke = rgb(56, 65, 80), Text = rgb(222, 228, 235), Muted = rgb(139, 149, 165),
+    Accent = rgb(132, 177, 168), Bad = rgb(228, 122, 122),
+    Light = rgb(154, 203, 207), Mid = rgb(124, 171, 180), Dim = rgb(91, 125, 139),
+    Font = Enum.Font.Gotham, Bold = Enum.Font.GothamMedium,
+}
+
+local function tween(obj, props, time, style)
+    TweenService:Create(obj, TweenInfo.new(time or 0.16, style or Enum.EasingStyle.Quad), props):Play()
+end
+local function create(class, props, children)
     local inst = Instance.new(class)
     for k, v in pairs(props) do
         if k ~= "Parent" then inst[k] = v end
     end
+    for _, child in ipairs(children or {}) do child.Parent = inst end
     inst.Parent = props.Parent
     return inst
 end
-local function frame(props)
+local function frame(props, children)
     props.BorderSizePixel = 0
-    return make("Frame", props)
+    if not props.BackgroundColor3 then props.BackgroundTransparency = 1 end
+    return create("Frame", props, children)
 end
-local function corner(parent, r) make("UICorner", { CornerRadius = r and UDim.new(0, r) or UDim.new(1, 0), Parent = parent }) end
-local function tween(obj, props, time, style)
-    TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint), props):Play()
+local function corner(r) return create("UICorner", { CornerRadius = UDim.new(0, r or 8) }) end
+local function round() return create("UICorner", { CornerRadius = UDim.new(1, 0) }) end
+local function text(props)
+    props.BackgroundTransparency = 1
+    props.Font = props.Font or Theme.Font
+    props.TextSize = props.TextSize or 13
+    props.TextColor3 = props.TextColor3 or Theme.Text
+    props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+    return create("TextLabel", props)
+end
+
+local click = create("Sound", { SoundId = CLICK_SOUND, Volume = 0.5, Parent = SoundService })
+local function clickable(props, children)
+    props.Text, props.AutoButtonColor, props.BorderSizePixel = props.Text or "", false, 0
+    props.Font = props.Font or Theme.Font
+    props.TextSize = props.TextSize or 13
+    props.TextColor3 = props.TextColor3 or Theme.Text
+    if not props.BackgroundColor3 then props.BackgroundTransparency = 1 end
+    local b = create("TextButton", props, children)
+    b.MouseButton1Click:Connect(function() SoundService:PlayLocalSound(click) end)
+    return b
 end
 
 local function buildLogo(parent, size) -- the menu's two-tone snowflake
-    local box = frame({ BackgroundTransparency = 1, Size = UDim2.fromOffset(540, 540), AnchorPoint = MID,
-        Position = UDim2.fromScale(0.5, 0.5), Parent = parent })
-    make("UIScale", { Scale = size / 540, Parent = box })
+    local box = frame({ Size = px(540, 540), AnchorPoint = MID, Position = sc(0.5, 0.5), Parent = parent },
+        { create("UIScale", { Scale = size / 540 }) })
     local function block(x, y, w, h, rotation, color)
-        corner(frame({ BackgroundColor3 = color, AnchorPoint = MID, Position = UDim2.fromOffset(270 + x, 270 + y),
-            Size = UDim2.fromOffset(w, h), Rotation = rotation, Parent = box }), 5)
+        frame({ BackgroundColor3 = color, AnchorPoint = MID, Position = px(270 + x, 270 + y),
+            Size = px(w, h), Rotation = rotation, Parent = box }, { corner(5) })
     end
     local function arm(degrees, color, start, originY, pointedBase)
         local a = math.rad(degrees)
@@ -64,40 +97,193 @@ local function buildLogo(parent, size) -- the menu's two-tone snowflake
                 108, 36, degrees + turn, color)
         end
     end
-    arm(-90, C.Dim, 58, 0, true); arm(90, C.Dim, 58, 0, true)
-    arm(-30, C.Light, 40, 8); arm(30, C.Light, 40, -8)
-    arm(-150, C.Mid, 40, 8); arm(150, C.Dim, 40, -8)
-    block(32, 0, 34, 48, 0, C.Light)
-    block(-32, -12, 34, 24, 0, C.Mid)
-    block(-32, 12, 34, 24, 0, C.Dim)
-    return box
+    arm(-90, Theme.Dim, 58, 0, true); arm(90, Theme.Dim, 58, 0, true)
+    arm(-30, Theme.Light, 40, 8); arm(30, Theme.Light, 40, -8)
+    arm(-150, Theme.Mid, 40, 8); arm(150, Theme.Dim, 40, -8)
+    block(32, 0, 34, 48, 0, Theme.Light)
+    block(-32, -12, 34, 24, 0, Theme.Mid)
+    block(-32, 12, 34, 24, 0, Theme.Dim)
 end
 
--- ====== KEY SYSTEM ======
-local API_URL = "https://frostclientauth.vercel.app" -- your Vercel domain, no trailing slash
+-- ====== WINDOW ======
+local screen = create("ScreenGui", { Name = "FrostAuth", ResetOnSpawn = false, IgnoreGuiInset = true,
+    DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+local blur = create("BlurEffect", { Name = "FrostAuthBlur", Size = 0, Parent = Lighting })
+local snow = frame({ Size = sc(1, 1), Parent = screen })
+local random, flakes, connections = Random.new(), {}, {}
+for i = 1, 90 do
+    local size = random:NextInteger(2, 7)
+    local gui = frame({ BackgroundColor3 = WHITE, BackgroundTransparency = 0.6 - size * 0.07,
+        Size = px(size, size), Parent = snow }, { round() })
+    flakes[i] = { gui = gui, x = random:NextNumber(), y = random:NextNumber(),
+        speed = 0.02 + size * 0.012, sway = random:NextNumber(4, 18), phase = random:NextNumber(0, 6.28) }
+end
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+    for _, f in ipairs(flakes) do
+        f.y += f.speed * dt
+        if f.y > 1.02 then f.y, f.x = -0.02, random:NextNumber() end
+        f.gui.Position = u2(f.x, math.sin(os.clock() + f.phase) * f.sway, f.y, 0)
+    end
+end))
 
-local Players = game:GetService("Players")
-local HttpService = game:GetService("HttpService")
-local RunService = game:GetService("RunService")
-local Lighting = game:GetService("Lighting")
-local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
-local env = (getgenv and getgenv()) or _G
+local camera = workspace.CurrentCamera
+local view = camera and camera.ViewportSize or Vector2.new(1280, 720)
+local fit = math.min(1, (view.X - 20) / WINDOW.X, (view.Y - 20) / WINDOW.Y)
+local scale = create("UIScale", { Scale = fit * 0.88 })
+local main = create("CanvasGroup", { BackgroundColor3 = Theme.Background, BorderSizePixel = 0,
+    GroupTransparency = 1, AnchorPoint = MID, Position = sc(0.5, 0.5), Size = px(WINDOW.X, WINDOW.Y),
+    Parent = screen }, { corner(10), scale, create("UIStroke", { Color = Theme.Stroke, Transparency = 0.3 }) })
 
-local MID = Vector2.new(0.5, 0.5)
-local WIDTH = 320
-local HEIGHT = { Login = 376, Signup = 420 } -- card height per tab
-local TAB_NAMES = { Login = "Log in", Signup = "Sign up" }
+-- sidebar
+local sidebar = frame({ BackgroundColor3 = Theme.Sidebar, Position = px(6, 6), Size = u2(0, 144, 1, -12),
+    Parent = main }, { corner() })
+local brand = frame({ Size = u2(1, 0, 0, 56), Active = true, Parent = sidebar })
+buildLogo(frame({ Size = px(40, 40), Position = px(9, 8), Parent = brand }), 40)
+text({ Text = "Frost Client", Font = Theme.Bold, Position = px(57, 0), Size = u2(1, -57, 1, 0), Parent = brand })
 
--- ====== HWID + HTTP ======
+local footer = frame({ Position = u2(0, 0, 1, -54), Size = u2(1, 0, 0, 54), Parent = sidebar })
+local avatar = create("ImageLabel", { BackgroundColor3 = Theme.SurfaceHi, BorderSizePixel = 0,
+    Size = px(34, 34), Position = px(9, 10), Parent = footer }, { round() })
+task.spawn(function()
+    local ok, image = pcall(Players.GetUserThumbnailAsync, Players, player.UserId,
+        Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+    if ok then avatar.Image = image end
+end)
+text({ Text = player.DisplayName, Font = Theme.Bold, TextTruncate = Enum.TextTruncate.AtEnd,
+    Position = px(50, 12), Size = u2(1, -54, 0, 15), Parent = footer })
+text({ Text = "@" .. player.Name, TextSize = 11, TextColor3 = Theme.Muted,
+    TextTruncate = Enum.TextTruncate.AtEnd, Position = px(50, 28), Size = u2(1, -54, 0, 15), Parent = footer })
+
+-- header + panel
+local drag = frame({ Position = px(156, 0), Size = u2(1, -196, 0, 56), Active = true, Parent = main })
+local title = text({ Text = "Welcome back", Font = Theme.Bold, TextSize = 17,
+    Position = px(160, 14), Size = px(250, 20), Parent = main })
+local subtitle = text({ Text = "Log in to continue", TextSize = 12, TextColor3 = Theme.Muted,
+    Position = px(160, 36), Size = px(250, 16), Parent = main })
+local close = clickable({ Text = "✕", TextColor3 = Theme.Muted, BackgroundColor3 = Theme.SurfaceHi,
+    BackgroundTransparency = 1, Position = u2(1, -36, 0, 10), Size = px(26, 26), Parent = main }, { corner(6) })
+close.MouseEnter:Connect(function() tween(close, { BackgroundTransparency = 0, TextColor3 = Theme.Text }) end)
+close.MouseLeave:Connect(function() tween(close, { BackgroundTransparency = 1, TextColor3 = Theme.Muted }) end)
+
+local panel = frame({ BackgroundColor3 = Theme.Sidebar, Position = px(156, 62), Size = px(298, 252),
+    Parent = main }, { corner() })
+local heading = text({ Text = "Account", TextSize = 12, TextColor3 = Theme.Muted,
+    Position = px(10, 10), Size = px(200, 16), Parent = panel })
+
+local function field(placeholder, y, secret)
+    local row = frame({ BackgroundColor3 = Theme.SurfaceHi, Position = px(10, y), Size = u2(1, -20, 0, 32),
+        Parent = panel }, { corner(6) })
+    local outline = create("UIStroke", { Color = Theme.Accent, Transparency = 1, Parent = row })
+    local box = create("TextBox", { BackgroundTransparency = 1, Position = px(10, 0),
+        Size = u2(1, secret and -60 or -20, 1, 0), Text = "", PlaceholderText = secret and "" or placeholder,
+        PlaceholderColor3 = Theme.Muted, ClearTextOnFocus = false, ClipsDescendants = true,
+        Font = Theme.Font, TextSize = 13, TextColor3 = Theme.Text,
+        TextXAlignment = Enum.TextXAlignment.Left, Parent = row })
+    box.Focused:Connect(function() tween(outline, { Transparency = 0.3 }) end)
+    box.FocusLost:Connect(function() tween(outline, { Transparency = 1 }) end)
+    if secret then -- dots over the hidden text, with a Show / Hide switch
+        local hidden = true
+        local mask = text({ Position = px(10, 0), Size = u2(1, -60, 1, 0), ClipsDescendants = true, Parent = row })
+        local toggle = clickable({ Text = "Show", TextSize = 11, TextColor3 = Theme.Muted,
+            Position = u2(1, -46, 0, 0), Size = u2(0, 40, 1, 0), Parent = row })
+        local function refresh()
+            local count = utf8.len(box.Text) or #box.Text
+            box.TextTransparency = hidden and 1 or 0
+            mask.Visible = hidden or count == 0
+            mask.Text = count == 0 and placeholder or string.rep("•", count)
+            mask.TextColor3 = count == 0 and Theme.Muted or Theme.Text
+            toggle.Text = hidden and "Show" or "Hide"
+        end
+        box:GetPropertyChangedSignal("Text"):Connect(refresh)
+        toggle.MouseButton1Click:Connect(function() hidden = not hidden; refresh() end)
+        refresh()
+    end
+    return box, row
+end
+local userBox = field("Username", 32, false)
+local passBox = field("Password", 70, true)
+local keyBox, keyRow = field("License key", 108, false)
+keyRow.Visible = false
+
+local status = text({ Text = "", TextSize = 12, TextColor3 = Theme.Bad, TextWrapped = true,
+    Position = px(10, 164), Size = u2(1, -20, 0, 36), Parent = panel })
+local submit = clickable({ Text = "Log in", Font = Theme.Bold, TextColor3 = Theme.Background,
+    BackgroundColor3 = Theme.Accent, Position = u2(0, 10, 1, -44), Size = u2(1, -20, 0, 34),
+    ClipsDescendants = true, Parent = panel }, { corner(6) })
+local press = create("UIScale", { Parent = submit })
+submit.MouseEnter:Connect(function() tween(submit, { BackgroundColor3 = Theme.Light }) end)
+submit.MouseLeave:Connect(function()
+    tween(submit, { BackgroundColor3 = Theme.Accent })
+    tween(press, { Scale = 1 })
+end)
+submit.MouseButton1Down:Connect(function() tween(press, { Scale = 0.95 }, 0.08) end)
+submit.MouseButton1Up:Connect(function() tween(press, { Scale = 1 }, 0.3, BACK) end)
+
+-- ====== TABS ======
+local mode, busy, result = "Login", false, nil
+local pill = frame({ BackgroundColor3 = Theme.SurfaceHi, Position = px(6, 62), Size = u2(1, -12, 0, 40),
+    Parent = sidebar }, { corner() })
+local tabs = {}
+local function setStatus(message, good)
+    status.Text, status.TextColor3 = message or "", good and Theme.Accent or Theme.Bad
+end
+local function setMode(new)
+    if busy or new == mode then return end
+    mode = new
+    local signup = mode == "Signup"
+    keyRow.Visible = signup
+    title.Text = signup and "Create account" or "Welcome back"
+    subtitle.Text = signup and "Redeem your license key" or "Log in to continue"
+    submit.Text = signup and "Create account" or "Log in"
+    setStatus("")
+    tween(pill, { Position = px(6, signup and 106 or 62) }, 0.34, QUINT)
+    for name, label in pairs(tabs) do
+        tween(label, { TextColor3 = name == mode and Theme.Text or Theme.Muted })
+    end
+    panel.Position = px(156, 84)
+    tween(panel, { Position = px(156, 62) }, 0.34, QUINT)
+end
+for i, info in ipairs({ { "Login", "Log in", "→" }, { "Signup", "Sign up", "+" } }) do
+    local tab = clickable({ Position = px(6, 62 + (i - 1) * 44), Size = u2(1, -12, 0, 40), ZIndex = 2,
+        Parent = sidebar })
+    text({ Text = info[3], Font = Theme.Bold, TextSize = 18, TextColor3 = Theme.Accent,
+        TextXAlignment = Enum.TextXAlignment.Center, Position = px(8, 0), Size = u2(0, 24, 1, 0), Parent = tab })
+    local label = text({ Text = info[2], Font = Theme.Bold, TextColor3 = i == 1 and Theme.Text or Theme.Muted,
+        Position = px(42, 0), Size = u2(1, -46, 1, 0), Parent = tab })
+    tabs[info[1]] = label
+    tab.MouseEnter:Connect(function() tween(label, { Position = px(46, 0) }) end)
+    tab.MouseLeave:Connect(function() tween(label, { Position = px(42, 0) }) end)
+    tab.MouseButton1Click:Connect(function() setMode(info[1]) end)
+end
+
+-- ====== DRAGGING ======
+local dragFrom, startPos
+local function isPress(input)
+    return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+for _, handle in ipairs({ brand, drag }) do
+    handle.InputBegan:Connect(function(input)
+        if isPress(input) then dragFrom, startPos = input.Position, main.Position end
+    end)
+end
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+    local kind = input.UserInputType
+    if dragFrom and (kind == Enum.UserInputType.MouseMovement or kind == Enum.UserInputType.Touch) then
+        main.Position = startPos + px(input.Position.X - dragFrom.X, input.Position.Y - dragFrom.Y)
+    end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+    if isPress(input) then dragFrom = nil end
+end))
+
+-- ====== SERVER ======
 local function getHwid()
     for _, name in ipairs({ "gethwid", "get_hwid", "GetHWID" }) do
-        local fn = env[name]
-        if type(fn) == "function" then
-            local ok, value = pcall(fn)
+        if type(env[name]) == "function" then
+            local ok, value = pcall(env[name])
             if ok and type(value) == "string" and #value >= 8 then return value end
         end
     end
-    -- fallback: Roblox's own client id (can change after a reinstall)
     local ok, id = pcall(function() return game:GetService("RbxAnalyticsService"):GetClientId() end)
     if ok and type(id) == "string" and #id >= 8 then return "rbx:" .. id end
 end
@@ -106,220 +292,67 @@ local function post(path, payload)
     local send = request or http_request or (syn and syn.request) or (http and http.request)
         or (fluxus and fluxus.request)
     if not send then return nil, "Your executor has no HTTP request function" end
-    local ok, response = pcall(send, {
-        Url = API_URL .. path, Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = HttpService:JSONEncode(payload),
-    })
+    local ok, response = pcall(send, { Url = API_URL .. path, Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(payload) })
     if not ok or type(response) ~= "table" then return nil, "Could not reach the server" end
     local decoded
     ok, decoded = pcall(HttpService.JSONDecode, HttpService, response.Body or "")
     if not ok or type(decoded) ~= "table" then
         return nil, "Bad answer from the server (HTTP " .. tostring(response.StatusCode) .. ")"
     end
+    if not decoded.ok then return nil, decoded.message or decoded.error or "Request failed" end
     return decoded
 end
 
-local function trim(value) return (value:gsub("^%s+", ""):gsub("%s+$", "")) end
-
--- ====== WINDOW ======
-local screen = make("ScreenGui", { Name = "FrostAuth", ResetOnSpawn = false, IgnoreGuiInset = true,
-    DisplayOrder = 1001, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
-local blur = make("BlurEffect", { Name = "FrostAuthBlur", Size = 0, Parent = Lighting })
-local snow = frame({ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = screen })
-
-local random, flakes = Random.new(), {}
-for i = 1, 50 do
-    local size = random:NextInteger(2, 6)
-    local dot = frame({ BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.65 - size * 0.06,
-        Size = UDim2.fromOffset(size, size), Parent = snow })
-    corner(dot)
-    flakes[i] = { gui = dot, x = random:NextNumber(), y = random:NextNumber(), speed = 0.02 + size * 0.012 }
-end
-local renderer = RunService.RenderStepped:Connect(function(dt)
-    for _, f in ipairs(flakes) do
-        f.y += f.speed * dt
-        if f.y > 1.02 then f.y, f.x = -0.02, random:NextNumber() end
-        f.gui.Position = UDim2.fromScale(f.x, f.y)
-    end
-end)
-
-local card = make("CanvasGroup", { BackgroundColor3 = C.Background, BorderSizePixel = 0, GroupTransparency = 1,
-    AnchorPoint = MID, Position = UDim2.new(0.5, 0, 0.5, 18), Size = UDim2.fromOffset(WIDTH, HEIGHT.Login),
-    Parent = screen })
-corner(card, 12)
-make("UIStroke", { Color = C.Stroke, Transparency = 0.3, Parent = card })
-local cardScale = make("UIScale", { Scale = 0.9, Parent = card })
-
-local function label(props)
-    props.BackgroundTransparency = 1
-    props.Font = props.Font or Enum.Font.Gotham
-    props.TextColor3 = props.TextColor3 or C.Text
-    props.Parent = card
-    return make("TextLabel", props)
-end
-
-local logoHolder = frame({ BackgroundTransparency = 1, AnchorPoint = MID, Position = UDim2.fromOffset(WIDTH / 2, 50),
-    Size = UDim2.fromOffset(56, 56), Parent = card })
-buildLogo(logoHolder, 56)
-label({ Text = "Frost Client", Font = Enum.Font.GothamMedium, TextSize = 17,
-    Position = UDim2.fromOffset(20, 88), Size = UDim2.new(1, -40, 0, 22) })
-local subtitle = label({ Text = "Log in to continue", TextSize = 12, TextColor3 = C.Muted,
-    Position = UDim2.fromOffset(20, 112), Size = UDim2.new(1, -40, 0, 16) })
-
-local closeButton = make("TextButton", { Text = "✕", Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = C.Muted,
-    BackgroundTransparency = 1, AutoButtonColor = false, Position = UDim2.fromOffset(WIDTH - 34, 10),
-    Size = UDim2.fromOffset(24, 24), Parent = card })
-closeButton.MouseEnter:Connect(function() tween(closeButton, { TextColor3 = C.Text }, 0.15) end)
-closeButton.MouseLeave:Connect(function() tween(closeButton, { TextColor3 = C.Muted }, 0.15) end)
-
--- Log in / Sign up switch
-local seg = frame({ BackgroundColor3 = C.Surface, Position = UDim2.fromOffset(20, 144),
-    Size = UDim2.new(1, -40, 0, 34), Parent = card })
-corner(seg, 10)
-local marker = frame({ BackgroundColor3 = C.SurfaceHi, Position = UDim2.new(0, 3, 0, 3),
-    Size = UDim2.new(0.5, -3, 1, -6), Parent = seg })
-corner(marker, 8)
-local tabButtons = {}
-for i, name in ipairs({ "Login", "Signup" }) do
-    tabButtons[name] = make("TextButton", { Text = TAB_NAMES[name], Font = Enum.Font.GothamMedium, TextSize = 13,
-        TextColor3 = C.Muted, BackgroundTransparency = 1, AutoButtonColor = false,
-        Position = UDim2.fromScale((i - 1) * 0.5, 0), Size = UDim2.fromScale(0.5, 1), ZIndex = 2, Parent = seg })
-end
-
--- ====== FORM ======
-local form = frame({ BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 196),
-    Size = UDim2.new(1, -40, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = card })
-make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = form })
-
-local function field(placeholder, order, secret)
-    local row = frame({ BackgroundColor3 = C.SurfaceHi, Size = UDim2.new(1, 0, 0, 36), LayoutOrder = order,
-        Parent = form })
-    corner(row, 6)
-    local outline = make("UIStroke", { Color = C.Accent, Transparency = 1,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = row })
-    local box = make("TextBox", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0),
-        Size = UDim2.new(1, -24, 1, 0), Text = "", PlaceholderText = secret and "" or placeholder,
-        PlaceholderColor3 = C.Muted, ClearTextOnFocus = false, ClipsDescendants = true,
-        Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = C.Text, TextXAlignment = Enum.TextXAlignment.Left,
-        TextTransparency = secret and 1 or 0, Parent = row })
-    box.Focused:Connect(function() tween(outline, { Transparency = 0.4 }, 0.15) end)
-    box.FocusLost:Connect(function() tween(outline, { Transparency = 1 }, 0.15) end)
-    if secret then -- the real text stays invisible in the box; a label on top shows dots
-        local mask = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0),
-            Size = UDim2.new(1, -24, 1, 0), Font = Enum.Font.Gotham, TextSize = 13,
-            TextXAlignment = Enum.TextXAlignment.Left, Text = placeholder, TextColor3 = C.Muted, Parent = row })
-        local function refresh()
-            local count = utf8.len(box.Text) or #box.Text
-            if count == 0 then
-                mask.Text, mask.TextColor3 = placeholder, C.Muted
-            else
-                mask.Text, mask.TextColor3 = string.rep("•", count), C.Text
-            end
-        end
-        box:GetPropertyChangedSignal("Text"):Connect(refresh)
-    end
-    return box, row
-end
-
-local userBox = field("Username", 1, false)
-local passBox = field("Password", 2, true)
-local keyBox, keyRow = field("Key", 3, false)
-keyRow.Visible = false
-
-local status = make("TextLabel", { BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham, TextSize = 12,
-    TextColor3 = C.Bad, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
-    TextYAlignment = Enum.TextYAlignment.Top, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 4, Parent = form })
-
-local submitColor = C.Accent
-local submit = make("TextButton", { Text = "Log in", Font = Enum.Font.GothamMedium, TextSize = 14,
-    TextColor3 = C.Background, BackgroundColor3 = submitColor, BorderSizePixel = 0, AutoButtonColor = false,
-    Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 5, Parent = form })
-corner(submit, 8)
-submit.MouseEnter:Connect(function()
-    tween(submit, { BackgroundColor3 = submitColor:Lerp(Color3.new(1, 1, 1), 0.12) }, 0.15)
-end)
-submit.MouseLeave:Connect(function() tween(submit, { BackgroundColor3 = submitColor }, 0.15) end)
-
--- ====== STATE ======
-local mode, busy = "Login", false
-local outcome, complete = nil, false
+-- ====== SUBMIT + CLOSE ======
 local finished = Instance.new("BindableEvent")
-
-local function setStatus(message, good)
-    status.Text = message or ""
-    status.TextColor3 = good and C.Accent or C.Bad
-end
-
-local function setMode(new)
-    if busy or new == mode then return end
-    mode = new
-    keyRow.Visible = mode == "Signup"
-    subtitle.Text = mode == "Signup" and "Create your account" or "Log in to continue"
-    submit.Text = mode == "Signup" and "Create account" or "Log in"
-    setStatus("")
-    tween(marker, { Position = mode == "Signup" and UDim2.new(0.5, 0, 0, 3) or UDim2.new(0, 3, 0, 3) }, 0.3)
-    tween(card, { Size = UDim2.fromOffset(WIDTH, HEIGHT[mode]) }, 0.3)
-    for name, button in pairs(tabButtons) do
-        tween(button, { TextColor3 = name == mode and C.Text or C.Muted }, 0.2)
-    end
-end
-tabButtons.Login.TextColor3 = C.Text
-tabButtons.Login.MouseButton1Click:Connect(function() setMode("Login") end)
-tabButtons.Signup.MouseButton1Click:Connect(function() setMode("Signup") end)
-
-local function finish(ok, info)
-    if outcome then return end
-    outcome = { ok, info }
-    task.spawn(function()
-        tween(card, { GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, -14) }, 0.3)
-        tween(cardScale, { Scale = 0.94 }, 0.3)
-        for _, dot in ipairs(snow:GetChildren()) do tween(dot, { BackgroundTransparency = 1 }, 0.3) end
-        tween(blur, { Size = 0 }, 0.3)
-        task.wait(0.32)
-        renderer:Disconnect()
-        blur:Destroy()
+local done = false
+local function finish(info)
+    if done then return end
+    done, result = true, info
+    tween(main, { GroupTransparency = 1 }, 0.25)
+    tween(scale, { Scale = fit * 0.9 }, 0.25)
+    for _, f in ipairs(flakes) do tween(f.gui, { BackgroundTransparency = 1 }, 0.25) end
+    tween(blur, { Size = 0 }, 0.25)
+    task.delay(0.27, function()
+        for _, c in ipairs(connections) do c:Disconnect() end
         screen:Destroy()
-        complete = true
+        blur:Destroy()
         finished:Fire()
     end)
 end
-closeButton.MouseButton1Click:Connect(function() finish(false) end)
+close.MouseButton1Click:Connect(function() finish(nil) end)
 
+local function trim(value) return (value:gsub("^%s+", ""):gsub("%s+$", "")) end
 local function attempt()
-    if busy then return end
-    local username, password = trim(userBox.Text), passBox.Text
-    local key = trim(keyBox.Text)
+    if busy or done then return end
+    local username, password, key = trim(userBox.Text), passBox.Text, trim(keyBox.Text)
     if username == "" or password == "" then return setStatus("Enter your username and password") end
-    if mode == "Signup" and key == "" then return setStatus("Enter your key") end
-    if API_URL:find("YOUR%-PROJECT") then return setStatus("Set API_URL at the top of auth.lua") end
+    if mode == "Signup" and key == "" then return setStatus("Enter your license key") end
     local hwid = getHwid()
     if not hwid then return setStatus("Could not read your HWID") end
 
-    busy = true
-    submit.Text = "Please wait..."
+    busy, submit.Text = true, "Please wait..."
     setStatus("")
     task.spawn(function()
         local ok, err = pcall(function()
-            local result, problem
             if mode == "Signup" then
-                result, problem = post("/api/register", { username = username, password = password, key = key, hwid = hwid })
-                if not result then return setStatus(problem) end
-                if not result.ok then return setStatus(result.message or result.error or "Sign up failed") end
+                local made, problem = post("/api/register",
+                    { username = username, password = password, key = key, hwid = hwid })
+                if not made then return setStatus(problem) end
             end
-            result, problem = post("/api/login", { username = username, password = password, hwid = hwid })
-            if not result then return setStatus(problem) end
-            if not result.ok then return setStatus(result.message or result.error or "Login failed") end
-            setStatus("Welcome, " .. tostring(result.username), true)
-            task.wait(0.5)
-            finish(true, result)
+            local info, problem = post("/api/login", { username = username, password = password, hwid = hwid })
+            if not info then return setStatus(problem) end
+            setStatus("Welcome, " .. tostring(info.username), true)
+            task.wait(0.6)
+            finish(info)
         end)
         if not ok then
             warn("Frost: auth error: " .. tostring(err))
             setStatus("Unexpected error (see console)")
         end
         busy = false
-        if not outcome then submit.Text = mode == "Signup" and "Create account" or "Log in" end
+        submit.Text = mode == "Signup" and "Create account" or "Log in"
     end)
 end
 submit.MouseButton1Click:Connect(attempt)
@@ -327,26 +360,21 @@ for _, box in ipairs({ userBox, passBox, keyBox }) do
     box.FocusLost:Connect(function(enter) if enter then attempt() end end)
 end
 
--- ====== SHOW AND WAIT ======
+-- ====== SHOW, WAIT, THEN RUN THE LOADER ======
 screen.Parent = playerGui
-tween(blur, { Size = 14 }, 0.4)
-tween(card, { GroupTransparency = 0, Position = UDim2.fromScale(0.5, 0.5) }, 0.45)
-tween(cardScale, { Scale = 1 }, 0.5, Enum.EasingStyle.Back)
+tween(blur, { Size = 12 }, 0.4)
+tween(main, { GroupTransparency = 0 }, 0.35)
+tween(scale, { Scale = fit }, 0.45, BACK)
 
-if not complete then finished.Event:Wait() end
+finished.Event:Wait()
 finished:Destroy()
-if not (outcome and outcome[1]) then
-    env.FrostAuthRunning = nil
-    return
-end
-env.FrostUser = outcome[2] and outcome[2].username
+task.delay(2, function() click:Destroy() end)
+if not result then return end
+env.FrostUser = result.username
 
--- ====== LOGGED IN: RUN THE LOADER ======
-local okLoader, loaderErr = pcall(function()
-    local source = game:HttpGet(LOADER_URL)
-    local chunk, err = loadstring(source, "=loader")
-    if not chunk then error("loader.lua failed to compile: " .. tostring(err), 0) end
+local ok, err = pcall(function()
+    local chunk, problem = loadstring(game:HttpGet(LOADER_URL), "=loader")
+    if not chunk then error(problem, 0) end
     chunk()
 end)
-env.FrostAuthRunning = nil
-if not okLoader then warn("Frost: could not start loader: " .. tostring(loaderErr)) end
+if not ok then warn("Frost: could not start loader: " .. tostring(err)) end
