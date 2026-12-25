@@ -32,12 +32,12 @@ return function(ui, page, panelObj)
 		WallCheck = false,               -- false = targets behind walls are picked and reported as hit
 		MaxDistance = nil,               -- nil = the equipped gun's Range value
 		FriendsMode = false,             -- true = friends are never picked
-		IgnoreRagdolled = true,
+		IgnoreRagdolled = false,
 		FOV = {
 			Radius = 200,                -- pixels from the FOV center
-			FollowCursor = true,         -- false = center of the screen
-			Visible = true,
-			OnlyWhenGunEquipped = true,
+			FollowCursor = false,         -- false = center of the screen
+			Visible = false,
+			OnlyWhenGunEquipped = false,
 			Opacity = 0.45,              -- 1 = solid, 0 = invisible
 			Thickness = 1.5,
 			Filled = false,
@@ -823,23 +823,23 @@ return function(ui, page, panelObj)
 	-- ====== controls ======
 	local panel = ui.panel(page, 1, "Silent Aim")
 
-	-- A module runs only while its checkmark is on AND its key has switched it active.
-	-- The key never touches the checkmark: it is ignored while the checkmark is off, and unticking resets it.
-	local function gatedModule(target, name, key, apply)
-		local armed, keyOn = false, false
+	-- A module runs only while its checkmark is on AND its key is down (menu bind mode "Hold").
+	-- Hold never touches the checkmark, and the menu only reports a held key while the checkmark is on, so the module
+	-- shows up in the Keybinds panel exactly while it is really working. In the menu's "Always" mode it works whenever the
+	-- checkmark is on. In "Toggle" mode the menu flips the checkmark itself and no hold is ever reported, so the module
+	-- stays idle.
+	local function keyedModule(target, name, key, apply)
+		local armed, keyDown = false, false
 		ui.checkbox(target, name, false, function(on)
 			armed = on
-			if not on then keyOn = false end
-			apply(armed and keyOn)
-		end, { key = key, press = function()
-			if not armed then return end
-			keyOn = not keyOn
-			print(("[Frost/Rage] %s key %s"):format(name, keyOn and "on" or "off"))
-			apply(armed and keyOn)
+			apply(armed and keyDown)
+		end, { key = key, mode = "Hold", onHold = function(down)
+			keyDown = down
+			apply(armed and keyDown)
 		end })
 	end
 
-	gatedModule(panel, "Silent Aim", Enum.KeyCode.V, function(active)
+	keyedModule(panel, "Silent Aim", Enum.KeyCode.V, function(active)
 		if active then install() else uninstall() end
 	end)
 
