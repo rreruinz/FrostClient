@@ -10,8 +10,10 @@
 	  * Friendly players are calm blue and Target players calm red, overriding every color set here.
 	  * Filter, team check, color mode, max distance and the override switch come from the Player ESP panel
 	    (getgenv().FROST_VIS).
-	  * Switching every feature off (or unloading the menu) disconnects the loop, removes every Drawing object
+	  * Switching every feature off (or unloading the menu) removes the render step, every Drawing object
 	    and restores the original FOV.
+	  * The loop is bound right after the camera updates (BindToRenderStep) and the max-distance cutoff has
+	    hysteresis, so far players do not flicker.
 	Requires Drawing for the overlay features. Without it they are skipped (FOV and zoom still work) and a
 	warning is printed once.
 ]]
@@ -818,7 +820,7 @@ return function(ui, page, panel)
 
 	local pool, cross, radar = {}, {}, {}
 	local crossDot = nil
-	local conn, fovOrig, fovCur
+	local bound, fovOrig, fovCur = false, nil, nil
 	local zoomHeld, zoomChip, zoomModeName = false, nil, "Hold"
 
 	local function hideDraw(d) -- everything except the radar dot
@@ -946,8 +948,13 @@ return function(ui, page, panel)
 			d.rdot.Visible = false
 		end
 
+		-- max distance, with hysteresis so players at the cutoff do not blink
 		local maxD = V.MaxDistance or 0
-		if maxD > 0 and (cam.CFrame.Position - hrp.Position).Magnitude > maxD then return hideDraw(d) end
+		if maxD > 0 and (cam.CFrame.Position - hrp.Position).Magnitude > (d.shown and maxD + 10 or maxD) then
+			d.shown = false
+			return hideDraw(d)
+		end
+		d.shown = true
 
 		local target = (S.TracerTarget == "Head" and d.head) or hrp
 		local v = cam:WorldToViewportPoint(target.Position)
@@ -1151,9 +1158,9 @@ return function(ui, page, panel)
 	end
 
 	local function shutdown()
-		if conn then
-			conn:Disconnect()
-			conn = nil
+		if bound then
+			bound = false
+			pcall(RunService.UnbindFromRenderStep, RunService, "FrostExtras")
 		end
 		for _, d in pairs(pool) do destroyDraw(d) end
 		table.clear(pool)
@@ -1222,10 +1229,14 @@ return function(ui, page, panel)
 		end
 	end
 
+	-- bound right after the camera updates, so the overlay does not lag a frame behind
 	local function refresh()
 		if anyOn() then
-			if not conn then conn = RunService.RenderStepped:Connect(step) end
-		elseif conn then
+			if not bound then
+				bound = true
+				RunService:BindToRenderStep("FrostExtras", Enum.RenderPriority.Camera.Value + 1, step)
+			end
+		elseif bound then
 			shutdown()
 		end
 	end
