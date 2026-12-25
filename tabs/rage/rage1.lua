@@ -4,59 +4,33 @@
     and target movement prediction (velocity measured from position deltas, lead = manual + share of ping).
     Also: Auto Use Stims, Auto Buy Armor and Auto Buy Stims (teleport to the nearest shop item, click it, go back),
     each with a DYNAMIC trigger number that grows with the damage you are taking right now.
+    Controls are rows with a gear: the gear opens a pop-out card with that feature's options (same system as combat1.lua).
     The right panel (rage2.lua) reads link.shot, which the GetAim wrapper below publishes.
 
-    Cross-file contract on getgenv().FrostRage (shared with rage2.lua's Auto Use feature):
+    Cross-file contract on getgenv().FrostRage (unchanged, shared with rage2.lua's Auto Use / HvH feature):
       link.aimOn        - set here: true while Silent Aim is installed (install() succeeded), false once uninstalled.
-                           rage2.lua reads this as one of Auto Use's three "must be on" conditions.
-      link.autoOn       - set by rage2.lua: true only while Auto Use is actually engaged (requested AND all three
-                           of Silent Aim / Rapid Fire / Bullet Teleport are on). Read here by pickTarget below.
+      link.autoOn       - set by rage2.lua: true only while Auto Use is actually engaged. Read here by pickTarget.
       link.hvhActive    - set by rage2.lua: true while Auto Use is engaged with Teleport or HvH on (rage2 is moving the
                            character). Read here: a shop trip does not walk back home when it is true.
-      link.getTargets() - set by rage2.lua: returns an array of Player instances currently marked as Auto Use
-                           targets (from the Player List's "Target" status or a manual username list). Read here
-                           by pickMarked below. Safe to call even if nil/missing: guarded with type() checks.
-      link.pickMarked(origin, range, ignoreShield) - set here while Silent Aim is installed (nil otherwise): the
-                           marked player chosen by link.select.Mode (Nearest / Lowest Health / Stick Until Dead /
-                           Rotate), alive and targetable, inside range, as a part, ignoring FOV. ignoreShield = true
-                           also accepts a player that is only blocked by a ForceField / shield attribute (rage2 uses
-                           this to pre-position on a respawning target without ever firing at it).
-      link.select       - set here at load: the live { Mode, RotateInterval } table. rage2.lua's Multi-Target
-                           controls write into it.
-      link.moveLockUntil / link.moveOwner - set here during a shop trip (and read by rage2): while os.clock() is
-                           below moveLockUntil nobody else may write the character's CFrame. The owner refreshes it
-                           every frame, so a crashed owner releases itself within 0.5 s.
-      link.toolLockUntil - set here during a stim use (and read by rage2): while active rage2 neither equips
-                           nor fires guns.
-      link.predictPosition(part, extraLead) - set here while installed: part position + tracked velocity * lead.
-      link.velocityOf(part) - set here while installed: smoothed velocity (Vector3, zero if unknown). rage2.lua reads
-                           it to project the target distance for weapon choice.
-      link.shot         - { part, time, position }; position is the predicted aim point. Written by the GetAim
-                           wrapper, read by the ViewData wrapper and by rage2.lua.
-    When link.autoOn is true and link.getTargets() returns at least one targetable, in-range player, Silent Aim
-    locks onto the selected marked player regardless of the FOV radius or cursor position (Auto Use's whole point is
-    that you don't have to aim). It falls back to the normal FOV-based pick (pickInFov) when no marked target is
-    targetable or in range right now, so Silent Aim keeps working as before if Auto Use's target list is empty.
-
-    Prediction: velocity comes from HumanoidRootPart position deltas sampled each Heartbeat and smoothed with a
-    frame-rate-independent filter. AssemblyLinearVelocity is NOT used for other players because games commonly
-    spoof or zero it. Teleport-sized samples (> ResetSpeed) and stale samples (> 0.5 s gap) reset the track.
-
-    Dynamic trigger number (Medic): every Heartbeat the health (and armor) you lose is recorded. The number at which an
-    action fires is   Base + max(lossPerSecond * Reaction, biggestSingleHit * BurstFactor)   clamped to [Base, Max].
-    Calm fight -> it stays near Base. Someone dumping damage on you -> it rises, so the stim / armor trip starts earlier.
+      link.getTargets() - set by rage2.lua: array of Player instances marked as Auto Use targets. Guarded with type().
+      link.pickMarked(origin, range, ignoreShield) - set here while Silent Aim is installed (nil otherwise).
+      link.select       - set here at load: the live { Mode, RotateInterval } table (rage2's Multi-Target controls write to it).
+      link.moveLockUntil / link.moveOwner - set here during a shop trip (read by rage2): while os.clock() is below
+                           moveLockUntil nobody else may write the character's CFrame.
+      link.toolLockUntil - set here during a stim use (read by rage2): rage2 neither equips nor fires guns.
+      link.predictPosition(part, extraLead) / link.velocityOf(part) - set here while installed.
+      link.shot         - { part, time, position }; written by the GetAim wrapper, read by the ViewData wrapper and rage2.
 
     Game-specific names carried over from the supplied script (not re-measured here):
       ReplicatedStorage.Modules.GunHandler (GetAim, Trace, ViewData, CastBullet)
       ReplicatedStorage.MainModule (CheckTeam, Ignored)
       tool children Ammo / Damage / Range, character BodyEffects "K.O" / "Dead"
-    Carried over from misc2.lua (same names, not re-measured here):
-      workspace.Ignored.Shop models named "[Full Armor]..." / "[Stim]..." with a Head part and a ClickDetector
+      workspace.Ignored.Shop models "[Full Armor]..." / "[Stim]..." with a Head part and a ClickDetector
       BodyEffects.Armor (NumberValue) on the character or on workspace.Players[<name>]
-    Not measured: Stats.Network.ServerStatsItem["Data Ping"] (standard Roblox stat; pcall-guarded, a miss means
-    ping adds nothing), whether the server rejects hit positions far from the hit part, the name of the stim TOOL in
-    the backpack (matched by CONFIG.Medic.UseStims.ToolMatch or the word "stim"), how a stim is used (assumed: equip +
-    Activate), the maximum armor value, and whether the server accepts a shop click from CONFIG.Medic.Shop.StandDistance.
+    Not measured: Stats.Network.ServerStatsItem["Data Ping"] (pcall-guarded), whether the server rejects hit positions far
+    from the hit part, the stim tool name (CONFIG.Medic.UseStims.ToolMatch or the word "stim"), how a stim is used
+    (assumed: equip + Activate), the maximum armor value, whether the server accepts a shop click from StandDistance.
+    All Medic numbers are untuned starting values.
 ]]
 return function(ui, page, panelObj)
 	local Players = game:GetService("Players")
@@ -74,93 +48,49 @@ return function(ui, page, panelObj)
 	if link.stopAim then
 		pcall(link.stopAim)
 	end
-	link.shot = nil -- { part, time, position }; written by the GetAim wrapper, read by the ViewData wrapper and by rage2.lua
-	link.aimOn = false -- Auto Use dependency flag; set true/false below as Silent Aim is installed/uninstalled
-	link.pickMarked = nil -- set in install(), cleared in uninstall()
-	link.predictPosition = nil -- set in install(), cleared in uninstall()
-	link.velocityOf = nil -- set in install(), cleared in uninstall()
-	link.moveLockUntil, link.toolLockUntil = 0, 0 -- shop trip / stim use ownership, see the contract above
+	link.shot = nil
+	link.aimOn = false
+	link.pickMarked = nil
+	link.predictPosition = nil
+	link.velocityOf = nil
+	link.moveLockUntil, link.toolLockUntil = 0, 0
 
 	local player = Players.LocalPlayer
 
 	local CONFIG = {
 		TargetPart = "HumanoidRootPart", -- falls back to LowerTorso / HumanoidRootPart / UpperTorso / Head
-		WallCheck = false,               -- false = targets behind walls are picked and reported as hit
+		WallCheck = false,
 		MaxDistance = nil,               -- nil = the equipped gun's Range value
-		FriendsMode = false,             -- true = friends are never picked
+		FriendsMode = false,
 		IgnoreRagdolled = false,
 		FOV = {
-			Radius = 200,                -- pixels from the FOV center
-			FollowCursor = false,         -- false = center of the screen
-			Visible = false,
-			OnlyWhenGunEquipped = false,
-			Opacity = 0.45,              -- 1 = solid, 0 = invisible
-			Thickness = 1.5,
-			Filled = false,
-			FillOpacity = 0.08,
-			Color = Color3.new(0, 0, 0),
+			Radius = 200, FollowCursor = false, Visible = false, OnlyWhenGunEquipped = false,
+			Opacity = 0.45, Thickness = 1.5, Filled = false, FillOpacity = 0.08, Color = Color3.new(0, 0, 0),
 		},
 		Ragdoll = {
 			HumanoidStates = true,
 			BallSocketConstraints = true,
-			AttributeNames = {},         -- unknown for this game, unset: character attributes that are true while ragdolled
-			BodyEffectNames = {},        -- unknown for this game, unset: BoolValues under BodyEffects that are true while ragdolled
+			AttributeNames = {},         -- unknown for this game, unset
+			BodyEffectNames = {},        -- unknown for this game, unset
 		},
 		Prediction = {
-			Enabled = true,
-			LeadTime = 0.05,        -- seconds added on top of the ping share
-			UsePing = true,
-			PingFactor = 0.5,       -- share of "Data Ping" added to the lead (one-way estimate)
-			MaxLead = 0.35,         -- seconds; total lead never exceeds this
-			MaxOffset = 25,         -- studs; predicted offset never exceeds this
-			IgnoreVertical = true,  -- a jumping or falling target does not drag the aim point up or down
-			SmoothingTime = 0.08,   -- seconds; time constant of the velocity filter
-			MinSpeed = 1,           -- studs/s; slower targets are treated as standing still
-			ResetSpeed = 150,       -- studs/s; a faster sample is a teleport and resets the track
+			Enabled = true, LeadTime = 0.05, UsePing = true, PingFactor = 0.5, MaxLead = 0.35, MaxOffset = 25,
+			IgnoreVertical = true, SmoothingTime = 0.08, MinSpeed = 1, ResetSpeed = 150,
 		},
-		Select = {                  -- which marked player wins when Auto Use has several (published as link.select)
-			Mode = "Nearest",       -- "Nearest" | "Lowest Health" | "Stick Until Dead" | "Rotate"
-			RotateInterval = 2.5,   -- seconds on one target before Rotate moves to the next one
-		},
-		Medic = {                   -- every number below is an UNTUNED starting value, not measured in this game
-			Dynamic = {
-				Window = 1.5,       -- seconds of damage history used for the loss rate and the biggest hit
-				BurstFactor = 1.0,  -- biggest single hit in the window, times this, is also reserved
-			},
+		Select = { Mode = "Nearest", RotateInterval = 2.5 }, -- published as link.select
+		Medic = {                   -- every number is an UNTUNED starting value, not measured in this game
+			Dynamic = { Window = 1.5, BurstFactor = 1.0 },
 			UseStims = {
-				Enabled = false,
-				Base = 35,          -- health at or below which a stim is used when nothing is hitting you
-				Reaction = 0.7,     -- seconds a stim takes to equip and apply; loss during it is reserved
-				MaxThreshold = 80,  -- the dynamic number never goes above this
-				Cooldown = 1.2,     -- seconds between stims
-				UseTime = 0.25,     -- seconds the stim stays equipped after Activate
-				EquipTimeout = 0.4,
-				ToolMatch = "[Stim]", -- tool name prefix; any tool with "stim" in its name also counts
+				Enabled = false, Base = 35, Reaction = 0.7, MaxThreshold = 80, Cooldown = 1.2, UseTime = 0.25,
+				EquipTimeout = 0.4, ToolMatch = "[Stim]",
 			},
 			BuyArmor = {
-				Enabled = false,
-				Base = 40,          -- armor at or below which a shop trip starts when nothing is hitting you
-				Reaction = 1.0,     -- seconds a shop trip takes
-				MaxThreshold = 100,
-				Limit = 150,        -- no trip at or above this armor, and no more clicks once it is reached
-				MaxClicks = 2,
-				Cooldown = 2.5,
+				Enabled = false, Base = 40, Reaction = 1.0, MaxThreshold = 100, Limit = 150, MaxClicks = 2, Cooldown = 2.5,
 			},
 			BuyStims = {
-				Enabled = false,
-				MinStock = 1,       -- stims you always want to carry
-				MaxStock = 5,
-				DpsPerExtra = 30,   -- every this much damage per second adds one wanted stim
-				MaxClicks = 3,
-				Cooldown = 2.5,
+				Enabled = false, MinStock = 1, MaxStock = 5, DpsPerExtra = 30, MaxClicks = 3, Cooldown = 2.5,
 			},
-			Shop = {
-				StandDistance = 3,  -- studs from the shop item's Head where the character is placed
-				Settle = 0.1,       -- seconds standing there before the first click (plus ping)
-				ClickGap = 0.2,     -- seconds after a click before checking that it worked (plus twice the ping)
-				ReturnHome = true,  -- go back to where the trip started (skipped while rage2 is moving the character)
-				FailPause = 30,     -- seconds a feature pauses after 3 trips in a row that bought nothing
-			},
+			Shop = { StandDistance = 3, Settle = 0.1, ClickGap = 0.2, ReturnHome = true, FailPause = 30 },
 		},
 	}
 	link.select = CONFIG.Select
@@ -389,7 +319,6 @@ return function(ui, page, panelObj)
 		return result == nil or result.Instance:IsDescendantOf(character)
 	end
 
-	-- Viewport pixels (same space as WorldToViewportPoint and the Drawing circle).
 	local function fovCenter(camera)
 		local viewport = camera.ViewportSize
 		if CONFIG.FOV.FollowCursor then
@@ -404,7 +333,6 @@ return function(ui, page, panelObj)
 		return Vector2.new(viewport.X / 2, viewport.Y / 2)
 	end
 
-	-- Targetable player whose target part projects closest to the FOV center, inside the radius. Points behind the camera are skipped.
 	local function pickInFov(origin, range)
 		local camera = workspace.CurrentCamera
 		if not camera then
@@ -433,7 +361,6 @@ return function(ui, page, panelObj)
 		return bestPart
 	end
 
-	-- Every alive, targetable, in-range player from Auto Use's marked list (rage2's link.getTargets).
 	local function gatherMarked(origin, range, ignoreShield)
 		local out = {}
 		if type(link.getTargets) ~= "function" then
@@ -462,10 +389,7 @@ return function(ui, page, panelObj)
 		return out
 	end
 
-	-- The marked player chosen by CONFIG.Select.Mode, ignoring the FOV radius and cursor position. Returns the
-	-- target part, or nil when no marked player qualifies. Exposed as link.pickMarked so rage2.lua can find the
-	-- target before any gun is equipped or fired. The stateful modes share one `selected` record, so rage2 and the
-	-- GetAim wrapper agree on the same player.
+	-- The stateful modes share one `selected` record, so rage2 and the GetAim wrapper agree on the same player.
 	local selected = { player = nil, since = 0, mode = nil }
 	local function pickMarked(origin, range, ignoreShield)
 		local list = gatherMarked(origin, range, ignoreShield)
@@ -527,8 +451,6 @@ return function(ui, page, panelObj)
 		return best and best.part or nil
 	end
 
-	-- Auto Use override: while rage2.lua has Auto Use engaged, shots lock onto the selected marked player. Falls back
-	-- to the normal FOV-based pick when Auto Use is off, or on but no marked player qualifies right now.
 	local function pickTarget(origin, range)
 		if link.autoOn then
 			local part = pickMarked(origin, range)
@@ -750,12 +672,12 @@ return function(ui, page, panelObj)
 		link.pickMarked = pickMarked
 		link.predictPosition = predictPosition
 		link.velocityOf = velocityOf
-		link.aimOn = true -- Auto Use (rage2.lua) can now count Silent Aim as "on"
+		link.aimOn = true
 		return true
 	end
 
 	-- ====== medic: Auto Use Stims / Auto Buy Armor / Auto Buy Stims (works without Silent Aim) ======
-	-- Order of priority when several are due at once: use a stim > buy armor > buy stims. Only one action runs at a time.
+	-- Priority when several are due at once: use a stim > buy armor > buy stims. Only one action runs at a time.
 	local medicKit = (function()
 		local D = CONFIG.Medic.Dynamic
 		local state = {
@@ -773,8 +695,7 @@ return function(ui, page, panelObj)
 			end
 		end
 
-		-- damage history: every drop of the value is one sample { time, amount }
-		local function newTracker()
+		local function newTracker() -- every drop of the value is one sample { time, amount }
 			local tracker = { samples = {}, last = nil }
 			function tracker.push(now, value)
 				local last = tracker.last
@@ -864,7 +785,7 @@ return function(ui, page, panelObj)
 			return #stimTools()
 		end
 
-		local function shopKind(name) -- same rule as misc2.lua
+		local function shopKind(name)
 			if name:sub(1, 12) == "[Full Armor]" then
 				return "armor"
 			end
@@ -899,8 +820,7 @@ return function(ui, page, panelObj)
 			return bestHead, bestDetector
 		end
 
-		-- Stim use: equip, Activate, put the gun back. rage2 stays off the tools while link.toolLockUntil is in the future.
-		local function useStim()
+		local function useStim() -- equip, Activate, put the gun back. rage2 stays off the tools while toolLockUntil is ahead.
 			local cfg = CONFIG.Medic.UseStims
 			local character = player.Character
 			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -937,8 +857,7 @@ return function(ui, page, panelObj)
 			end
 		end
 
-		-- One shop trip: stand next to the nearest item of this kind, click until nothing more arrives, go back.
-		-- Returns true (bought something), false (clicked, nothing arrived) or nil (could not even start).
+		-- One shop trip. Returns true (bought something), false (clicked, nothing arrived) or nil (could not start).
 		local function shopTrip(kind, cfg)
 			local shopCfg = CONFIG.Medic.Shop
 			local character = player.Character
@@ -1303,7 +1222,6 @@ return function(ui, page, panelObj)
 				end
 			end)
 
-			-- saturation (x) / value (y) square on top of the pure hue
 			pc.sv = mk("Frame", {
 				BackgroundColor3 = Color3.new(1, 0, 0), Position = UDim2.fromOffset(10, 28), Size = UDim2.fromOffset(176, 110),
 			}, card)
@@ -1333,7 +1251,6 @@ return function(ui, page, panelObj)
 				end
 			end)
 
-			-- hue bar
 			pc.hue = mk("Frame", { BackgroundColor3 = WHITE, Position = UDim2.fromOffset(10, 146), Size = UDim2.fromOffset(176, 12) }, card)
 			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, pc.hue)
 			local keys = {}
@@ -1353,7 +1270,6 @@ return function(ui, page, panelObj)
 				end
 			end)
 
-			-- preview, hex, R G B
 			pc.preview = mk("Frame", { BackgroundColor3 = WHITE, Position = UDim2.fromOffset(10, 166), Size = UDim2.fromOffset(36, 22) }, card)
 			mk("UICorner", { CornerRadius = UDim.new(0, 5) }, pc.preview)
 			mk("UIStroke", { Color = Pal.Stroke }, pc.preview)
@@ -1435,7 +1351,7 @@ return function(ui, page, panelObj)
 			tw(pc.scale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
 		end
 
-		-- label + swatch row at the end of the panel; clicking the swatch opens the picker. key = remembered across a reload
+		-- label + swatch row at the end of the parent; clicking the swatch opens the picker. key = remembered across a reload
 		local kit = { menuGui = menuGui }
 		function kit.colorRow(parent, name, initial, callback, key)
 			samplePal()
@@ -1476,6 +1392,287 @@ return function(ui, page, panelObj)
 		end
 		return kit
 	end)()
+
+	-- ====== gear kit (same pop-out system as combat1.lua; copy kept in rage1.lua and rage2.lua) ======
+	-- Rows sit in the panel; every gear opens a pop-out card with that feature's options. Falls back to flat controls
+	-- in the panel when the menu's Main frame cannot be found.
+	local function buildGearKit(panelRef)
+		local TweenService = game:GetService("TweenService")
+		local SoundService = game:GetService("SoundService")
+		local menuGui = panelRef:FindFirstAncestorOfClass("ScreenGui")
+		local mainFrame = panelRef:FindFirstAncestor("Main") or (menuGui and menuGui:FindFirstChild("Main"))
+		local kit = { pops = {}, flat = mainFrame == nil }
+		local function nextOrder()
+			local last = 0
+			for _, child in ipairs(panelRef:GetChildren()) do
+				if child:IsA("GuiObject") then last = math.max(last, child.LayoutOrder) end
+			end
+			return last + 1
+		end
+		if kit.flat then
+			warn("[Frost/Rage] menu Main frame not found: gear pop-outs are replaced by flat controls")
+			function kit.newPop() local p = { content = panelRef }; kit.pops[#kit.pops + 1] = p; return p end
+			function kit.finish() end
+			function kit.header() end
+			function kit.checkRow(_, name, default, callback, bind) ui.checkbox(panelRef, name, default, callback, bind) end
+			function kit.gearRow() end
+			function kit.close() end
+			return kit
+		end
+		local mainScale = mainFrame:FindFirstChildOfClass("UIScale") or { Scale = 1 }
+		local function tw(obj, props, time, style)
+			TweenService:Create(obj, TweenInfo.new(time or 0.16, style or Enum.EasingStyle.Quad), props):Play()
+		end
+		local function mk(class, props, parent)
+			local o = Instance.new(class)
+			for k, v in pairs(props) do o[k] = v end
+			if o:IsA("GuiObject") and props.BorderSizePixel == nil then o.BorderSizePixel = 0 end
+			o.Parent = parent
+			return o
+		end
+		local title = panelRef:FindFirstChildOfClass("TextLabel")
+		local mainStroke = mainFrame:FindFirstChildOfClass("UIStroke")
+		local Pal = {
+			Sidebar = panelRef.BackgroundColor3,
+			Stroke = mainStroke and mainStroke.Color or Color3.fromRGB(56, 65, 80),
+			Muted = title and title.TextColor3 or Color3.fromRGB(139, 149, 165),
+			Font = title and title.Font or Enum.Font.Gotham,
+		}
+		Pal.Text, Pal.SurfaceHi, Pal.Accent = Pal.Muted, Pal.Stroke, Pal.Muted
+		local clickSnd = SoundService:FindFirstChild("FrostClick")
+		local function click()
+			if clickSnd then SoundService:PlayLocalSound(clickSnd) end
+		end
+
+		local POP_W, POP_MAXH = 236, 440
+		local openPop = nil
+
+		function kit.newPop(titleText)
+			local pop = { isOpen = false }
+			local catcher = mk("TextButton", {
+				Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.fromRGB(10, 13, 18),
+				BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 30, Visible = false, Active = true,
+			}, mainFrame)
+			mk("UICorner", { CornerRadius = UDim.new(0, 10) }, catcher)
+			local card = mk("Frame", {
+				BackgroundColor3 = Pal.Sidebar, AnchorPoint = Vector2.new(1, 0), ClipsDescendants = true, Active = true,
+				Size = UDim2.fromOffset(POP_W, 60),
+			}, catcher)
+			mk("UICorner", { CornerRadius = UDim.new(0, 10) }, card)
+			mk("UIStroke", { Color = Pal.Stroke }, card)
+			local popScale = mk("UIScale", { Scale = 1 }, card)
+			local scroll = mk("ScrollingFrame", {
+				BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+				ScrollBarThickness = 2, ScrollBarImageColor3 = Pal.Stroke,
+			}, card)
+			local content = mk("Frame", {
+				BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			}, scroll)
+			content:SetAttribute("Id", page.frame.Name .. "/" .. titleText)
+			local layout = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+			mk("UIPadding", {
+				PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+				PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+			}, content)
+
+			function pop.addHeader() -- built after the palette is sampled
+				local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 0 }, content)
+				mk("TextLabel", {
+					Text = titleText, Font = Pal.Font, TextSize = 14, TextColor3 = Pal.Text, BackgroundTransparency = 1,
+					TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 1, 0),
+				}, h)
+			end
+			local function place()
+				if not pop.anchor then return end
+				local ms = mainScale.Scale
+				local a = (pop.anchor.AbsolutePosition - mainFrame.AbsolutePosition) / ms
+				local sz = pop.anchor.AbsoluteSize / ms
+				local mw, mh = mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset
+				local right = math.clamp(a.X + sz.X, POP_W + 6, mw - 6)
+				local top = a.Y + sz.Y + 4
+				local h = card.Size.Y.Offset
+				if top + h > mh - 6 then top = math.max(6, mh - 6 - h) end
+				card.Position = UDim2.fromOffset(right, top)
+			end
+			local function fit()
+				local eff = card.AbsoluteSize.X / POP_W
+				if eff <= 0 then return end
+				card.Size = UDim2.fromOffset(POP_W, math.clamp(layout.AbsoluteContentSize.Y / eff + 20, 40, POP_MAXH))
+				place()
+			end
+			layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+				if pop.isOpen then fit() end
+			end)
+			function pop.open(anchor)
+				if openPop and openPop ~= pop then openPop.close() end
+				openPop = pop
+				pop.anchor, pop.isOpen = anchor, true
+				catcher.Visible = true
+				catcher.BackgroundTransparency = 1
+				tw(catcher, { BackgroundTransparency = 0.55 }, 0.2)
+				popScale.Scale = 0.7
+				tw(popScale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
+				fit()
+				task.spawn(function() -- layout sizes are only valid a frame after showing
+					RunService.RenderStepped:Wait()
+					if pop.isOpen then fit() end
+				end)
+				if pop.gear then pop.gear.open = true; pop.gear.refresh() end
+			end
+			function pop.close()
+				if not pop.isOpen then return end
+				pop.isOpen = false
+				if openPop == pop then openPop = nil end
+				tw(catcher, { BackgroundTransparency = 1 }, 0.16)
+				tw(popScale, { Scale = 0.8 }, 0.16)
+				task.delay(0.17, function()
+					if not pop.isOpen then catcher.Visible = false end
+				end)
+				if pop.gear then pop.gear.open = false; pop.gear.refresh() end
+			end
+			function pop.toggle(anchor)
+				click()
+				if pop.isOpen then pop.close() else pop.open(anchor) end
+			end
+			catcher.MouseButton1Click:Connect(pop.close)
+			catcher.MouseButton2Click:Connect(pop.close)
+			pop.content = content
+			kit.pops[#kit.pops + 1] = pop
+			return pop
+		end
+
+		function kit.close()
+			if openPop then openPop.close() end
+		end
+		kit.visibleConn = mainFrame:GetPropertyChangedSignal("Visible"):Connect(function()
+			if not mainFrame.Visible then kit.close() end
+		end)
+
+		function kit.finish() -- sample palette from the controls the menu just made, then add the pop-out titles
+			for _, pop in ipairs(kit.pops) do
+				for _, d in ipairs(pop.content:GetDescendants()) do
+					if d:IsA("TextButton") and d.BackgroundTransparency == 0 and Pal.Text == Pal.Muted then
+						local current = d:FindFirstChildWhichIsA("TextLabel")
+						if current and current.Text ~= "\u{2713}" then
+							Pal.Text, Pal.SurfaceHi = current.TextColor3, d.BackgroundColor3
+						end
+					end
+				end
+			end
+			for _, pop in ipairs(kit.pops) do
+				for _, d in ipairs(pop.content:GetDescendants()) do
+					if d:IsA("UIGradient") and Pal.Accent == Pal.Muted then
+						local points = d.Color.Keypoints
+						Pal.Accent = points[#points].Value
+					end
+				end
+			end
+			for _, pop in ipairs(kit.pops) do pop.addHeader() end
+		end
+
+		local function buildGear(parent, clickable) -- the menu's own gear drawing
+			local g = { hover = false, open = false }
+			local btn = mk(clickable and "TextButton" or "Frame", {
+				BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(26, 24),
+			}, parent)
+			if clickable then btn.Text, btn.AutoButtonColor = "", false end
+			mk("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+			local art = mk("Frame", {
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(96, 96),
+			}, btn)
+			mk("UIScale", { Scale = 17 / 96 }, art)
+			local parts = {}
+			local function line(x1, y1, x2, y2)
+				x1, y1, x2, y2 = x1 * 4, y1 * 4, x2 * 4, y2 * 4
+				local dx, dy = x2 - x1, y2 - y1
+				local f = mk("Frame", {
+					BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+					Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 9, 9),
+					Rotation = math.deg(math.atan2(dy, dx)),
+				}, art)
+				mk("UICorner", { CornerRadius = UDim.new(1, 0) }, f)
+				parts[#parts + 1] = f
+			end
+			for i = 0, 15 do
+				local a, b = i / 16 * math.pi * 2, (i + 1) / 16 * math.pi * 2
+				line(12 + math.cos(a) * 3, 12 + math.sin(a) * 3, 12 + math.cos(b) * 3, 12 + math.sin(b) * 3)
+			end
+			local points = {}
+			for i = 0, 5 do
+				for _, p in ipairs({ { -19, 7.6 }, { -12, 10.5 }, { 12, 10.5 }, { 19, 7.6 } }) do
+					local a = math.rad(i * 60 - 90 + p[1])
+					points[#points + 1] = { 12 + math.cos(a) * p[2], 12 + math.sin(a) * p[2] }
+				end
+			end
+			for i, p in ipairs(points) do
+				local n = points[i % #points + 1]
+				line(p[1], p[2], n[1], n[2])
+			end
+			function g.refresh()
+				local lit = g.hover or g.open
+				for _, p in ipairs(parts) do tw(p, { BackgroundColor3 = lit and Pal.Accent or Pal.Muted }, 0.18) end
+				tw(art, { Rotation = g.open and 60 or (g.hover and 30 or 0) }, 0.35, Enum.EasingStyle.Back)
+			end
+			if clickable then
+				btn.MouseEnter:Connect(function() g.hover = true; g.refresh() end)
+				btn.MouseLeave:Connect(function() g.hover = false; g.refresh() end)
+			end
+			g.btn = btn
+			return g
+		end
+
+		function kit.header(name)
+			local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextOrder() }, panelRef)
+			mk("TextLabel", {
+				Text = string.upper(name), Font = Pal.Font, TextSize = 11, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(0, 8), Size = UDim2.new(1, 0, 0, 16),
+			}, f)
+		end
+
+		-- a menu checkbox with an optional gear to its right
+		function kit.checkRow(pop, name, default, callback, bind)
+			local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextOrder() }, panelRef)
+			local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -32, 1, 0) }, r)
+			h:SetAttribute("Id", page.frame.Name .. "/" .. name)
+			ui.checkbox(h, name, default, callback, bind)
+			if pop then
+				local g = buildGear(r, true)
+				pop.gear = g
+				g.btn.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
+			end
+			return h
+		end
+
+		-- a row-shaped button (label + gear) that opens a pop-out
+		function kit.gearRow(name, pop)
+			local r = mk("TextButton", {
+				Text = "", AutoButtonColor = false, BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 28), LayoutOrder = nextOrder(),
+			}, panelRef)
+			mk("UICorner", { CornerRadius = UDim.new(0, 7) }, r)
+			local label = mk("TextLabel", {
+				Text = name, Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -44, 1, 0),
+			}, r)
+			local g = buildGear(r, false)
+			g.btn.Position = UDim2.new(1, -3, 0.5, 0)
+			pop.gear = g
+			r.MouseEnter:Connect(function()
+				g.hover = true; g.refresh()
+				tw(label, { Position = UDim2.fromOffset(12, 0), TextColor3 = Pal.Text })
+			end)
+			r.MouseLeave:Connect(function()
+				g.hover = false; g.refresh()
+				tw(label, { Position = UDim2.fromOffset(9, 0), TextColor3 = Pal.Muted })
+			end)
+			r.MouseButton1Click:Connect(function() pop.toggle(r) end)
+		end
+		return kit
+	end
 
 	local function cleanupUi()
 		for _, c in ipairs(uiConns) do
@@ -1574,79 +1771,43 @@ return function(ui, page, panelObj)
 		if active then install() else uninstall() end
 	end)
 
-	ui.dropdown(panel, "Target Part", { "HumanoidRootPart", "Head", "UpperTorso", "LowerTorso" }, CONFIG.TargetPart,
+	local kit = buildGearKit(panel)
+	local medicCfg = CONFIG.Medic
+
+	-- pop-outs first (their controls give the kit its colors), rows after
+	local aimPop = kit.newPop("Targeting")
+	ui.dropdown(aimPop.content, "Target Part", { "HumanoidRootPart", "Head", "UpperTorso", "LowerTorso" }, CONFIG.TargetPart,
 		function(v) CONFIG.TargetPart = v end)
-	ui.checkbox(panel, "Wall Check", CONFIG.WallCheck, function(on) CONFIG.WallCheck = on end)
-	ui.checkbox(panel, "Friends Mode", CONFIG.FriendsMode, function(on) CONFIG.FriendsMode = on end)
-	ui.checkbox(panel, "Ignore Ragdolled", CONFIG.IgnoreRagdolled, function(on) CONFIG.IgnoreRagdolled = on end)
-	ui.slider(panel, "Max Distance (0 = gun range)", 0, 5000, 0, function(v)
+	ui.checkbox(aimPop.content, "Wall Check", CONFIG.WallCheck, function(on) CONFIG.WallCheck = on end)
+	ui.checkbox(aimPop.content, "Friends Mode", CONFIG.FriendsMode, function(on) CONFIG.FriendsMode = on end)
+	ui.checkbox(aimPop.content, "Ignore Ragdolled", CONFIG.IgnoreRagdolled, function(on) CONFIG.IgnoreRagdolled = on end)
+	ui.slider(aimPop.content, "Max Distance (0 = gun range)", 0, 5000, 0, function(v)
 		CONFIG.MaxDistance = v > 0 and v or nil
 	end)
 
-	ui.checkbox(panel, "Prediction", CONFIG.Prediction.Enabled, function(on) CONFIG.Prediction.Enabled = on end)
-	ui.slider(panel, "Prediction Lead (ms)", 0, 300, math.floor(CONFIG.Prediction.LeadTime * 1000 + 0.5), function(v)
+	local predPop = kit.newPop("Prediction")
+	ui.slider(predPop.content, "Lead (ms)", 0, 300, math.floor(CONFIG.Prediction.LeadTime * 1000 + 0.5), function(v)
 		CONFIG.Prediction.LeadTime = v / 1000
 	end)
-	ui.checkbox(panel, "Prediction Adds Ping", CONFIG.Prediction.UsePing, function(on) CONFIG.Prediction.UsePing = on end)
-	ui.checkbox(panel, "Prediction Ignores Vertical", CONFIG.Prediction.IgnoreVertical, function(on)
+	ui.checkbox(predPop.content, "Adds Ping", CONFIG.Prediction.UsePing, function(on) CONFIG.Prediction.UsePing = on end)
+	ui.checkbox(predPop.content, "Ignores Vertical", CONFIG.Prediction.IgnoreVertical, function(on)
 		CONFIG.Prediction.IgnoreVertical = on
 	end)
-	ui.slider(panel, "Prediction Max Offset (studs)", 2, 60, CONFIG.Prediction.MaxOffset, function(v)
+	ui.slider(predPop.content, "Max Offset (studs)", 2, 60, CONFIG.Prediction.MaxOffset, function(v)
 		CONFIG.Prediction.MaxOffset = v
 	end)
 
-	-- Medic: the "dynamic number" = Base + what you are about to lose while the action completes (see the header).
-	local medicCfg = CONFIG.Medic
-	ui.slider(panel, "Damage Window (ms)", 500, 5000, math.floor(medicCfg.Dynamic.Window * 1000 + 0.5), function(v)
-		medicCfg.Dynamic.Window = v / 1000
-	end)
-	ui.slider(panel, "Burst Reserve (x10)", 0, 30, math.floor(medicCfg.Dynamic.BurstFactor * 10 + 0.5), function(v)
-		medicCfg.Dynamic.BurstFactor = v / 10
-	end)
-
-	ui.checkbox(panel, "Auto Use Stims", medicCfg.UseStims.Enabled, function(on) medicCfg.UseStims.Enabled = on end)
-	ui.slider(panel, "Stim Below HP (base)", 5, 95, medicCfg.UseStims.Base, function(v) medicCfg.UseStims.Base = v end)
-	ui.slider(panel, "Stim Reaction (ms)", 100, 2000, math.floor(medicCfg.UseStims.Reaction * 1000 + 0.5), function(v)
-		medicCfg.UseStims.Reaction = v / 1000
-	end)
-	ui.slider(panel, "Stim Max Threshold", 10, 200, medicCfg.UseStims.MaxThreshold, function(v)
-		medicCfg.UseStims.MaxThreshold = v
-	end)
-	ui.slider(panel, "Stim Cooldown (ms)", 300, 5000, math.floor(medicCfg.UseStims.Cooldown * 1000 + 0.5), function(v)
-		medicCfg.UseStims.Cooldown = v / 1000
-	end)
-
-	ui.checkbox(panel, "Auto Buy Armor", medicCfg.BuyArmor.Enabled, function(on) medicCfg.BuyArmor.Enabled = on end)
-	ui.slider(panel, "Armor Buy Below (base)", 0, 200, medicCfg.BuyArmor.Base, function(v) medicCfg.BuyArmor.Base = v end)
-	ui.slider(panel, "Armor Reaction (ms)", 200, 3000, math.floor(medicCfg.BuyArmor.Reaction * 1000 + 0.5), function(v)
-		medicCfg.BuyArmor.Reaction = v / 1000
-	end)
-	ui.slider(panel, "Armor Max Threshold", 10, 200, medicCfg.BuyArmor.MaxThreshold, function(v)
-		medicCfg.BuyArmor.MaxThreshold = v
-	end)
-	ui.slider(panel, "Armor Limit", 10, 300, medicCfg.BuyArmor.Limit, function(v) medicCfg.BuyArmor.Limit = v end)
-
-	ui.checkbox(panel, "Auto Buy Stims", medicCfg.BuyStims.Enabled, function(on) medicCfg.BuyStims.Enabled = on end)
-	ui.slider(panel, "Stim Stock Min", 0, 10, medicCfg.BuyStims.MinStock, function(v) medicCfg.BuyStims.MinStock = v end)
-	ui.slider(panel, "Stim Stock Max", 1, 15, medicCfg.BuyStims.MaxStock, function(v) medicCfg.BuyStims.MaxStock = v end)
-	ui.slider(panel, "Damage Per Extra Stim", 10, 200, medicCfg.BuyStims.DpsPerExtra, function(v)
-		medicCfg.BuyStims.DpsPerExtra = v
-	end)
-
-	ui.slider(panel, "Shop Stand Distance", 1, 8, medicCfg.Shop.StandDistance, function(v) medicCfg.Shop.StandDistance = v end)
-	ui.checkbox(panel, "Return After Buying", medicCfg.Shop.ReturnHome, function(on) medicCfg.Shop.ReturnHome = on end)
-
-	ui.slider(panel, "FOV Radius", 20, 600, CONFIG.FOV.Radius, function(v) CONFIG.FOV.Radius = v end)
-	ui.checkbox(panel, "Show FOV", CONFIG.FOV.Visible, function(on) CONFIG.FOV.Visible = on end)
-	ui.checkbox(panel, "FOV Follows Cursor", CONFIG.FOV.FollowCursor, function(on) CONFIG.FOV.FollowCursor = on end)
-	ui.checkbox(panel, "FOV Only With Gun", CONFIG.FOV.OnlyWhenGunEquipped, function(on)
+	local fovPop = kit.newPop("FOV Options")
+	ui.slider(fovPop.content, "Radius", 20, 600, CONFIG.FOV.Radius, function(v) CONFIG.FOV.Radius = v end)
+	ui.checkbox(fovPop.content, "Follows Cursor", CONFIG.FOV.FollowCursor, function(on) CONFIG.FOV.FollowCursor = on end)
+	ui.checkbox(fovPop.content, "Only With Gun", CONFIG.FOV.OnlyWhenGunEquipped, function(on)
 		CONFIG.FOV.OnlyWhenGunEquipped = on
 	end)
-	ui.checkbox(panel, "FOV Filled", CONFIG.FOV.Filled, function(on)
+	ui.checkbox(fovPop.content, "Filled", CONFIG.FOV.Filled, function(on)
 		CONFIG.FOV.Filled = on
 		restyle()
 	end)
-	ui.slider(panel, "FOV Opacity", 5, 100, math.floor(CONFIG.FOV.Opacity * 100 + 0.5), function(v)
+	ui.slider(fovPop.content, "Opacity", 5, 100, math.floor(CONFIG.FOV.Opacity * 100 + 0.5), function(v)
 		CONFIG.FOV.Opacity = v / 100
 		restyle()
 	end)
@@ -1654,10 +1815,62 @@ return function(ui, page, panelObj)
 		CONFIG.FOV.Color = color
 		restyle()
 	end
-	if colorKit then -- full picker, appended after the sliders so it must stay the last control
-		colorKit.colorRow(panel, "FOV Color", CONFIG.FOV.Color, setFovColor, "rage.fovColor")
+	if colorKit then -- full picker, appended after the sliders so it must stay the last control in the pop-out
+		colorKit.colorRow(fovPop.content, "FOV Color", CONFIG.FOV.Color, setFovColor, "rage.fovColor")
 	else
 		warn("[Frost/Rage] menu Main frame not found: using the swatch color picker instead")
-		ui.colorPicker(panel, "FOV Color", CONFIG.FOV.Color, setFovColor)
+		ui.colorPicker(fovPop.content, "FOV Color", CONFIG.FOV.Color, setFovColor)
 	end
+
+	local stimPop = kit.newPop("Auto Use Stims")
+	ui.slider(stimPop.content, "Below HP (base)", 5, 95, medicCfg.UseStims.Base, function(v) medicCfg.UseStims.Base = v end)
+	ui.slider(stimPop.content, "Reaction (ms)", 100, 2000, math.floor(medicCfg.UseStims.Reaction * 1000 + 0.5), function(v)
+		medicCfg.UseStims.Reaction = v / 1000
+	end)
+	ui.slider(stimPop.content, "Max Threshold", 10, 200, medicCfg.UseStims.MaxThreshold, function(v)
+		medicCfg.UseStims.MaxThreshold = v
+	end)
+	ui.slider(stimPop.content, "Cooldown (ms)", 300, 5000, math.floor(medicCfg.UseStims.Cooldown * 1000 + 0.5), function(v)
+		medicCfg.UseStims.Cooldown = v / 1000
+	end)
+
+	local armorPop = kit.newPop("Auto Buy Armor")
+	ui.slider(armorPop.content, "Buy Below (base)", 0, 200, medicCfg.BuyArmor.Base, function(v) medicCfg.BuyArmor.Base = v end)
+	ui.slider(armorPop.content, "Reaction (ms)", 200, 3000, math.floor(medicCfg.BuyArmor.Reaction * 1000 + 0.5), function(v)
+		medicCfg.BuyArmor.Reaction = v / 1000
+	end)
+	ui.slider(armorPop.content, "Max Threshold", 10, 200, medicCfg.BuyArmor.MaxThreshold, function(v)
+		medicCfg.BuyArmor.MaxThreshold = v
+	end)
+	ui.slider(armorPop.content, "Armor Limit", 10, 300, medicCfg.BuyArmor.Limit, function(v) medicCfg.BuyArmor.Limit = v end)
+
+	local buyStimPop = kit.newPop("Auto Buy Stims")
+	ui.slider(buyStimPop.content, "Stock Min", 0, 10, medicCfg.BuyStims.MinStock, function(v) medicCfg.BuyStims.MinStock = v end)
+	ui.slider(buyStimPop.content, "Stock Max", 1, 15, medicCfg.BuyStims.MaxStock, function(v) medicCfg.BuyStims.MaxStock = v end)
+	ui.slider(buyStimPop.content, "Damage Per Extra Stim", 10, 200, medicCfg.BuyStims.DpsPerExtra, function(v)
+		medicCfg.BuyStims.DpsPerExtra = v
+	end)
+
+	local tunePop = kit.newPop("Medic Tuning")
+	ui.slider(tunePop.content, "Damage Window (ms)", 500, 5000, math.floor(medicCfg.Dynamic.Window * 1000 + 0.5), function(v)
+		medicCfg.Dynamic.Window = v / 1000
+	end)
+	ui.slider(tunePop.content, "Burst Reserve (x10)", 0, 30, math.floor(medicCfg.Dynamic.BurstFactor * 10 + 0.5), function(v)
+		medicCfg.Dynamic.BurstFactor = v / 10
+	end)
+	ui.slider(tunePop.content, "Shop Stand Distance", 1, 8, medicCfg.Shop.StandDistance, function(v) medicCfg.Shop.StandDistance = v end)
+	ui.checkbox(tunePop.content, "Return After Buying", medicCfg.Shop.ReturnHome, function(on) medicCfg.Shop.ReturnHome = on end)
+
+	kit.finish()
+
+	kit.header("Aim")
+	kit.gearRow("Targeting", aimPop)
+	kit.checkRow(predPop, "Prediction", CONFIG.Prediction.Enabled, function(on) CONFIG.Prediction.Enabled = on end)
+	kit.checkRow(fovPop, "Show FOV", CONFIG.FOV.Visible, function(on) CONFIG.FOV.Visible = on end)
+
+	kit.header("Medic")
+	kit.checkRow(stimPop, "Auto Use Stims", medicCfg.UseStims.Enabled, function(on) medicCfg.UseStims.Enabled = on end)
+	kit.checkRow(armorPop, "Auto Buy Armor", medicCfg.BuyArmor.Enabled, function(on) medicCfg.BuyArmor.Enabled = on end)
+	kit.checkRow(buyStimPop, "Auto Buy Stims", medicCfg.BuyStims.Enabled, function(on) medicCfg.BuyStims.Enabled = on end)
+	kit.gearRow("Medic Tuning", tunePop)
 end
