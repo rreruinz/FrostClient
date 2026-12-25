@@ -2,6 +2,8 @@
     Frost Client - Rage tab, LEFT panel (tabs/rage/rage1.lua)
     Silent Aim: aim redirection through GunHandler.GetAim / Trace / ViewData, FOV circle, friends mode, ragdoll filter,
     and target movement prediction (velocity measured from position deltas, lead = manual + share of ping).
+    Also: Auto Use Stims, Auto Buy Armor and Auto Buy Stims (teleport to the nearest shop item, click it, go back),
+    each with a DYNAMIC trigger number that grows with the damage you are taking right now.
     The right panel (rage2.lua) reads link.shot, which the GetAim wrapper below publishes.
 
     Cross-file contract on getgenv().FrostRage (shared with rage2.lua's Auto Use feature):
@@ -9,19 +11,30 @@
                            rage2.lua reads this as one of Auto Use's three "must be on" conditions.
       link.autoOn       - set by rage2.lua: true only while Auto Use is actually engaged (requested AND all three
                            of Silent Aim / Rapid Fire / Bullet Teleport are on). Read here by pickTarget below.
+      link.hvhActive    - set by rage2.lua: true while Auto Use is engaged with Teleport or HvH on (rage2 is moving the
+                           character). Read here: a shop trip does not walk back home when it is true.
       link.getTargets() - set by rage2.lua: returns an array of Player instances currently marked as Auto Use
                            targets (from the Player List's "Target" status or a manual username list). Read here
-                           by pickTarget below. Safe to call even if nil/missing: guarded with type() checks.
-      link.pickMarked(origin, range) - set here while Silent Aim is installed (nil otherwise): nearest alive,
-                           targetable, in-range player from link.getTargets(), as a part, ignoring FOV. rage2.lua
-                           calls it to find the Auto Use target BEFORE any gun is equipped or fired.
+                           by pickMarked below. Safe to call even if nil/missing: guarded with type() checks.
+      link.pickMarked(origin, range, ignoreShield) - set here while Silent Aim is installed (nil otherwise): the
+                           marked player chosen by link.select.Mode (Nearest / Lowest Health / Stick Until Dead /
+                           Rotate), alive and targetable, inside range, as a part, ignoring FOV. ignoreShield = true
+                           also accepts a player that is only blocked by a ForceField / shield attribute (rage2 uses
+                           this to pre-position on a respawning target without ever firing at it).
+      link.select       - set here at load: the live { Mode, RotateInterval } table. rage2.lua's Multi-Target
+                           controls write into it.
+      link.moveLockUntil / link.moveOwner - set here during a shop trip (and read by rage2): while os.clock() is
+                           below moveLockUntil nobody else may write the character's CFrame. The owner refreshes it
+                           every frame, so a crashed owner releases itself within 0.5 s.
+      link.toolLockUntil - set here during a stim use (and read by rage2): while active rage2 neither equips
+                           nor fires guns.
       link.predictPosition(part, extraLead) - set here while installed: part position + tracked velocity * lead.
       link.velocityOf(part) - set here while installed: smoothed velocity (Vector3, zero if unknown). rage2.lua reads
                            it to project the target distance for weapon choice.
       link.shot         - { part, time, position }; position is the predicted aim point. Written by the GetAim
                            wrapper, read by the ViewData wrapper and by rage2.lua.
     When link.autoOn is true and link.getTargets() returns at least one targetable, in-range player, Silent Aim
-    locks onto the nearest such player regardless of the FOV radius or cursor position (Auto Use's whole point is
+    locks onto the selected marked player regardless of the FOV radius or cursor position (Auto Use's whole point is
     that you don't have to aim). It falls back to the normal FOV-based pick (pickInFov) when no marked target is
     targetable or in range right now, so Silent Aim keeps working as before if Auto Use's target list is empty.
 
@@ -29,12 +42,21 @@
     frame-rate-independent filter. AssemblyLinearVelocity is NOT used for other players because games commonly
     spoof or zero it. Teleport-sized samples (> ResetSpeed) and stale samples (> 0.5 s gap) reset the track.
 
+    Dynamic trigger number (Medic): every Heartbeat the health (and armor) you lose is recorded. The number at which an
+    action fires is   Base + max(lossPerSecond * Reaction, biggestSingleHit * BurstFactor)   clamped to [Base, Max].
+    Calm fight -> it stays near Base. Someone dumping damage on you -> it rises, so the stim / armor trip starts earlier.
+
     Game-specific names carried over from the supplied script (not re-measured here):
       ReplicatedStorage.Modules.GunHandler (GetAim, Trace, ViewData, CastBullet)
       ReplicatedStorage.MainModule (CheckTeam, Ignored)
       tool children Ammo / Damage / Range, character BodyEffects "K.O" / "Dead"
+    Carried over from misc2.lua (same names, not re-measured here):
+      workspace.Ignored.Shop models named "[Full Armor]..." / "[Stim]..." with a Head part and a ClickDetector
+      BodyEffects.Armor (NumberValue) on the character or on workspace.Players[<name>]
     Not measured: Stats.Network.ServerStatsItem["Data Ping"] (standard Roblox stat; pcall-guarded, a miss means
-    ping adds nothing), and whether the server rejects hit positions far from the hit part.
+    ping adds nothing), whether the server rejects hit positions far from the hit part, the name of the stim TOOL in
+    the backpack (matched by CONFIG.Medic.UseStims.ToolMatch or the word "stim"), how a stim is used (assumed: equip +
+    Activate), the maximum armor value, and whether the server accepts a shop click from CONFIG.Medic.Shop.StandDistance.
 ]]
 return function(ui, page, panelObj)
 	local Players = game:GetService("Players")
@@ -57,6 +79,7 @@ return function(ui, page, panelObj)
 	link.pickMarked = nil -- set in install(), cleared in uninstall()
 	link.predictPosition = nil -- set in install(), cleared in uninstall()
 	link.velocityOf = nil -- set in install(), cleared in uninstall()
+	link.moveLockUntil, link.toolLockUntil = 0, 0 -- shop trip / stim use ownership, see the contract above
 
 	local player = Players.LocalPlayer
 
@@ -95,7 +118,52 @@ return function(ui, page, panelObj)
 			MinSpeed = 1,           -- studs/s; slower targets are treated as standing still
 			ResetSpeed = 150,       -- studs/s; a faster sample is a teleport and resets the track
 		},
+		Select = {                  -- which marked player wins when Auto Use has several (published as link.select)
+			Mode = "Nearest",       -- "Nearest" | "Lowest Health" | "Stick Until Dead" | "Rotate"
+			RotateInterval = 2.5,   -- seconds on one target before Rotate moves to the next one
+		},
+		Medic = {                   -- every number below is an UNTUNED starting value, not measured in this game
+			Dynamic = {
+				Window = 1.5,       -- seconds of damage history used for the loss rate and the biggest hit
+				BurstFactor = 1.0,  -- biggest single hit in the window, times this, is also reserved
+			},
+			UseStims = {
+				Enabled = false,
+				Base = 35,          -- health at or below which a stim is used when nothing is hitting you
+				Reaction = 0.7,     -- seconds a stim takes to equip and apply; loss during it is reserved
+				MaxThreshold = 80,  -- the dynamic number never goes above this
+				Cooldown = 1.2,     -- seconds between stims
+				UseTime = 0.25,     -- seconds the stim stays equipped after Activate
+				EquipTimeout = 0.4,
+				ToolMatch = "[Stim]", -- tool name prefix; any tool with "stim" in its name also counts
+			},
+			BuyArmor = {
+				Enabled = false,
+				Base = 40,          -- armor at or below which a shop trip starts when nothing is hitting you
+				Reaction = 1.0,     -- seconds a shop trip takes
+				MaxThreshold = 100,
+				Limit = 150,        -- no trip at or above this armor, and no more clicks once it is reached
+				MaxClicks = 2,
+				Cooldown = 2.5,
+			},
+			BuyStims = {
+				Enabled = false,
+				MinStock = 1,       -- stims you always want to carry
+				MaxStock = 5,
+				DpsPerExtra = 30,   -- every this much damage per second adds one wanted stim
+				MaxClicks = 3,
+				Cooldown = 2.5,
+			},
+			Shop = {
+				StandDistance = 3,  -- studs from the shop item's Head where the character is placed
+				Settle = 0.1,       -- seconds standing there before the first click (plus ping)
+				ClickGap = 0.2,     -- seconds after a click before checking that it worked (plus twice the ping)
+				ReturnHome = true,  -- go back to where the trip started (skipped while rage2 is moving the character)
+				FailPause = 30,     -- seconds a feature pauses after 3 trips in a row that bought nothing
+			},
+		},
 	}
+	link.select = CONFIG.Select
 
 	local session = nil -- non-nil while the hooks are installed
 	local GunHandler, MainModule, original
@@ -249,7 +317,8 @@ return function(ui, page, panelObj)
 		return false
 	end
 
-	local function isTargetable(other)
+	-- ignoreShield: skip only the ForceField / shield-attribute check (a respawn shield), every other check stays.
+	local function isTargetable(other, ignoreShield)
 		if other == player then
 			return false
 		end
@@ -280,11 +349,12 @@ return function(ui, page, panelObj)
 		if CONFIG.IgnoreRagdolled and isRagdolled(character, humanoid) then
 			return false
 		end
-		if character:FindFirstChildOfClass("ForceField")
+		if not ignoreShield and (
+			character:FindFirstChildOfClass("ForceField")
 			or character:GetAttribute("ShazamActive")
 			or character:GetAttribute("Intangible")
 			or character:GetAttribute("GhostPhased")
-		then
+		) then
 			return false
 		end
 		local okTeam, sameTeam = pcall(MainModule.CheckTeam, player, other)
@@ -363,36 +433,101 @@ return function(ui, page, panelObj)
 		return bestPart
 	end
 
-	-- Nearest alive, targetable, in-range player from Auto Use's marked list (rage2.lua's link.getTargets), ignoring
-	-- the FOV radius and cursor position. Returns the target part, or nil when no marked player qualifies.
-	-- Exposed as link.pickMarked so rage2.lua can find the target before any gun is equipped or fired.
-	local function pickMarked(origin, range)
+	-- Every alive, targetable, in-range player from Auto Use's marked list (rage2's link.getTargets).
+	local function gatherMarked(origin, range, ignoreShield)
+		local out = {}
 		if type(link.getTargets) ~= "function" then
-			return nil
+			return out
 		end
 		local ok, marked = pcall(link.getTargets)
 		if not (ok and type(marked) == "table") then
-			return nil
+			return out
 		end
-		local bestPart, bestDistance = nil, math.huge
 		for _, other in ipairs(marked) do
-			if typeof(other) == "Instance" and other:IsA("Player") and isTargetable(other) then
+			if typeof(other) == "Instance" and other:IsA("Player") and isTargetable(other, ignoreShield) then
 				local character = other.Character
 				local part = targetPartOf(character)
 				if part then
 					local distance = (part.Position - origin).Magnitude
-					if distance <= range and distance < bestDistance
-						and (not CONFIG.WallCheck or isVisible(character, part))
-					then
-						bestPart, bestDistance = part, distance
+					if distance <= range and (not CONFIG.WallCheck or isVisible(character, part)) then
+						local humanoid = character:FindFirstChildOfClass("Humanoid")
+						out[#out + 1] = {
+							player = other, part = part, distance = distance,
+							health = humanoid and humanoid.Health or math.huge,
+						}
 					end
 				end
 			end
 		end
-		return bestPart
+		return out
 	end
 
-	-- Auto Use override: while rage2.lua has Auto Use engaged, shots lock onto the nearest marked player. Falls back
+	-- The marked player chosen by CONFIG.Select.Mode, ignoring the FOV radius and cursor position. Returns the
+	-- target part, or nil when no marked player qualifies. Exposed as link.pickMarked so rage2.lua can find the
+	-- target before any gun is equipped or fired. The stateful modes share one `selected` record, so rage2 and the
+	-- GetAim wrapper agree on the same player.
+	local selected = { player = nil, since = 0, mode = nil }
+	local function pickMarked(origin, range, ignoreShield)
+		local list = gatherMarked(origin, range, ignoreShield)
+		if #list == 0 then
+			selected.player = nil
+			return nil
+		end
+		local mode = CONFIG.Select.Mode
+		if selected.mode ~= mode then
+			selected.player, selected.since, selected.mode = nil, 0, mode
+		end
+		local now = os.clock()
+		local best = nil
+		if mode == "Lowest Health" then
+			for _, entry in ipairs(list) do
+				if not best or entry.health < best.health
+					or (entry.health == best.health and entry.distance < best.distance)
+				then
+					best = entry
+				end
+			end
+		elseif mode == "Stick Until Dead" or mode == "Rotate" then
+			local current = nil
+			for _, entry in ipairs(list) do
+				if entry.player == selected.player then
+					current = entry
+					break
+				end
+			end
+			local expired = mode == "Rotate" and current ~= nil and now - selected.since >= CONFIG.Select.RotateInterval
+			if current and not expired then
+				best = current
+			else
+				if mode == "Rotate" and selected.player then
+					table.sort(list, function(a, b) return a.player.UserId < b.player.UserId end)
+					for _, entry in ipairs(list) do
+						if entry.player.UserId > selected.player.UserId then
+							best = entry
+							break
+						end
+					end
+					best = best or list[1]
+				else
+					for _, entry in ipairs(list) do
+						if not best or entry.distance < best.distance then
+							best = entry
+						end
+					end
+				end
+				selected.player, selected.since = best.player, now
+			end
+		else -- "Nearest"
+			for _, entry in ipairs(list) do
+				if not best or entry.distance < best.distance then
+					best = entry
+				end
+			end
+		end
+		return best and best.part or nil
+	end
+
+	-- Auto Use override: while rage2.lua has Auto Use engaged, shots lock onto the selected marked player. Falls back
 	-- to the normal FOV-based pick when Auto Use is off, or on but no marked player qualifies right now.
 	local function pickTarget(origin, range)
 		if link.autoOn then
@@ -618,6 +753,361 @@ return function(ui, page, panelObj)
 		link.aimOn = true -- Auto Use (rage2.lua) can now count Silent Aim as "on"
 		return true
 	end
+
+	-- ====== medic: Auto Use Stims / Auto Buy Armor / Auto Buy Stims (works without Silent Aim) ======
+	-- Order of priority when several are due at once: use a stim > buy armor > buy stims. Only one action runs at a time.
+	local medicKit = (function()
+		local D = CONFIG.Medic.Dynamic
+		local state = {
+			busy = false,
+			nextAt = { stim = 0, armor = 0, buystim = 0 },
+			fails = {},
+			pausedUntil = {},
+			warned = {},
+		}
+
+		local function warnOnce(key, message)
+			if not state.warned[key] then
+				state.warned[key] = true
+				warn("[Frost/Rage] " .. message)
+			end
+		end
+
+		-- damage history: every drop of the value is one sample { time, amount }
+		local function newTracker()
+			local tracker = { samples = {}, last = nil }
+			function tracker.push(now, value)
+				local last = tracker.last
+				if last ~= nil and value < last then
+					tracker.samples[#tracker.samples + 1] = { now, last - value }
+				end
+				tracker.last = value
+				while tracker.samples[1] and now - tracker.samples[1][1] > D.Window do
+					table.remove(tracker.samples, 1)
+				end
+			end
+			function tracker.rate()
+				local sum = 0
+				for _, sample in ipairs(tracker.samples) do
+					sum += sample[2]
+				end
+				return sum / math.max(D.Window, 0.1)
+			end
+			function tracker.peak()
+				local peak = 0
+				for _, sample in ipairs(tracker.samples) do
+					peak = math.max(peak, sample[2])
+				end
+				return peak
+			end
+			function tracker.reset()
+				tracker.samples, tracker.last = {}, nil
+			end
+			return tracker
+		end
+		local hpTracker, armorTracker = newTracker(), newTracker()
+
+		-- the dynamic number: Base + what you are about to lose while the action completes
+		local function threshold(tracker, cfg)
+			local expected = math.max(tracker.rate() * cfg.Reaction, tracker.peak() * D.BurstFactor)
+			return math.clamp(cfg.Base + expected, cfg.Base, math.max(cfg.Base, cfg.MaxThreshold))
+		end
+
+		local function bodyEffectsOf(character)
+			local effects = character and character:FindFirstChild("BodyEffects")
+			if effects then
+				return effects
+			end
+			local folder = workspace:FindFirstChild("Players")
+			local model = folder and folder:FindFirstChild(player.Name)
+			return model and model:FindFirstChild("BodyEffects")
+		end
+
+		local function armorValue() -- nil when BodyEffects.Armor does not exist
+			local effects = bodyEffectsOf(player.Character)
+			local armor = effects and effects:FindFirstChild("Armor")
+			return armor and tonumber(armor.Value) or nil
+		end
+
+		local function knocked(character)
+			local effects = bodyEffectsOf(character)
+			local knockedOut = effects and effects:FindFirstChild("K.O")
+			return knockedOut ~= nil and knockedOut.Value == true
+		end
+
+		local function isStimTool(tool)
+			if not tool:IsA("Tool") then
+				return false
+			end
+			local match = CONFIG.Medic.UseStims.ToolMatch
+			return tool.Name:sub(1, #match) == match or tool.Name:lower():find("stim", 1, true) ~= nil
+		end
+
+		local function collectStims(container, into)
+			if container then
+				for _, child in ipairs(container:GetChildren()) do
+					if isStimTool(child) then
+						into[#into + 1] = child
+					end
+				end
+			end
+		end
+
+		local function stimTools()
+			local found = {}
+			collectStims(player:FindFirstChildOfClass("Backpack"), found)
+			collectStims(player.Character, found)
+			return found
+		end
+
+		local function stimCount()
+			return #stimTools()
+		end
+
+		local function shopKind(name) -- same rule as misc2.lua
+			if name:sub(1, 12) == "[Full Armor]" then
+				return "armor"
+			end
+			if name:sub(1, 6) == "[Stim]" then
+				return "stim"
+			end
+			return "food"
+		end
+
+		local function nearestShopItem(kind, from)
+			local ignored = workspace:FindFirstChild("Ignored")
+			local shop = ignored and ignored:FindFirstChild("Shop")
+			if not shop then
+				return nil
+			end
+			local bestHead, bestDetector, bestDistance = nil, nil, math.huge
+			for _, model in ipairs(shop:GetChildren()) do
+				if model:IsA("Model") and shopKind(model.Name) == kind then
+					local head = model:FindFirstChild("Head")
+					if head and head:IsA("BasePart") then
+						local distance = (head.Position - from).Magnitude
+						if distance < bestDistance then
+							local detector = head:FindFirstChildOfClass("ClickDetector")
+								or model:FindFirstChildWhichIsA("ClickDetector", true)
+							if detector then
+								bestHead, bestDetector, bestDistance = head, detector, distance
+							end
+						end
+					end
+				end
+			end
+			return bestHead, bestDetector
+		end
+
+		-- Stim use: equip, Activate, put the gun back. rage2 stays off the tools while link.toolLockUntil is in the future.
+		local function useStim()
+			local cfg = CONFIG.Medic.UseStims
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local tools = stimTools()
+			local stim = character and character:FindFirstChildOfClass("Tool")
+			if not (stim and isStimTool(stim)) then
+				stim = tools[1]
+			end
+			if not (humanoid and stim) then
+				return
+			end
+			local previous = character:FindFirstChildOfClass("Tool")
+			if previous == stim then
+				previous = nil
+			end
+			link.toolLockUntil = os.clock() + cfg.EquipTimeout + cfg.UseTime + 0.5
+			if stim.Parent ~= character then
+				pcall(humanoid.EquipTool, humanoid, stim)
+				local deadline = os.clock() + cfg.EquipTimeout
+				while stim.Parent ~= character and os.clock() < deadline do
+					RunService.Heartbeat:Wait()
+				end
+			end
+			if stim.Parent == character then
+				pcall(stim.Activate, stim)
+				local untilTime = os.clock() + cfg.UseTime
+				while os.clock() < untilTime do
+					link.toolLockUntil = os.clock() + 0.3
+					RunService.Heartbeat:Wait()
+				end
+			end
+			if previous and previous.Parent and humanoid.Health > 0 then
+				pcall(humanoid.EquipTool, humanoid, previous)
+			end
+		end
+
+		-- One shop trip: stand next to the nearest item of this kind, click until nothing more arrives, go back.
+		-- Returns true (bought something), false (clicked, nothing arrived) or nil (could not even start).
+		local function shopTrip(kind, cfg)
+			local shopCfg = CONFIG.Medic.Shop
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if not (humanoid and root and humanoid.Health > 0) then
+				return nil
+			end
+			if type(fireclickdetector) ~= "function" then
+				warnOnce("click", "fireclickdetector is missing: Auto Buy cannot click shop items")
+				return nil
+			end
+			local head, detector = nearestShopItem(kind, root.Position)
+			if not (head and detector) then
+				warnOnce("shop" .. kind, "no '" .. kind .. "' item with a ClickDetector under workspace.Ignored.Shop")
+				return nil
+			end
+			local away = Vector3.new(root.Position.X - head.Position.X, 0, root.Position.Z - head.Position.Z)
+			local direction = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+			local spotPosition = head.Position + direction * shopCfg.StandDistance
+			local spot = CFrame.lookAt(spotPosition, Vector3.new(head.Position.X, spotPosition.Y, head.Position.Z))
+			local home = root.CFrame
+
+			local function stay(seconds) -- keeps the move lock alive and the character on the spot
+				local untilTime = os.clock() + seconds
+				repeat
+					link.moveLockUntil, link.moveOwner = os.clock() + 0.5, "shop"
+					if root.Parent then
+						root.CFrame = spot
+						root.AssemblyLinearVelocity = Vector3.zero
+					end
+					RunService.Heartbeat:Wait()
+				until os.clock() >= untilTime
+			end
+			local function measure()
+				if kind == "armor" then
+					return armorValue() or 0
+				end
+				return stimCount()
+			end
+
+			local bought = false
+			stay(shopCfg.Settle + pingSeconds)
+			for _ = 1, cfg.MaxClicks do
+				local before = measure()
+				pcall(fireclickdetector, detector)
+				stay(shopCfg.ClickGap + pingSeconds * 2)
+				local after = measure()
+				if after <= before then
+					break
+				end
+				bought = true
+				if kind == "armor" and after >= cfg.Limit then
+					break
+				end
+			end
+			if shopCfg.ReturnHome and root.Parent and not link.hvhActive then
+				root.CFrame = home
+				root.AssemblyLinearVelocity = Vector3.zero
+			end
+			link.moveLockUntil = 0
+			return bought
+		end
+
+		local function buyTrip(kind, cfg)
+			local key = kind == "armor" and "armor" or "buystim"
+			local bought = shopTrip(kind, cfg)
+			state.nextAt[key] = os.clock() + cfg.Cooldown
+			if bought then
+				state.fails[key] = 0
+			elseif bought == false then
+				state.fails[key] = (state.fails[key] or 0) + 1
+				if state.fails[key] >= 3 then
+					state.fails[key] = 0
+					state.pausedUntil[key] = os.clock() + CONFIG.Medic.Shop.FailPause
+					warn(("[Frost/Rage] Auto Buy (%s): 3 trips in a row bought nothing (no cash, wrong item, or the server " ..
+						"refused the click). Paused for %d s."):format(kind, CONFIG.Medic.Shop.FailPause))
+				end
+			end
+		end
+
+		local function exclusive(fn, ...)
+			state.busy = true
+			task.spawn(function(...)
+				local ok, err = pcall(fn, ...)
+				if not ok then
+					warn("[Frost/Rage] medic action failed: " .. tostring(err))
+				end
+				state.busy = false
+				if link.moveOwner == "shop" then
+					link.moveLockUntil = 0
+				end
+				link.toolLockUntil = 0
+			end, ...)
+		end
+
+		local function tick()
+			local medic = CONFIG.Medic
+			if not (medic.UseStims.Enabled or medic.BuyArmor.Enabled or medic.BuyStims.Enabled) then
+				hpTracker.reset()
+				armorTracker.reset()
+				return
+			end
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if not (humanoid and root) or humanoid.Health <= 0 then
+				hpTracker.reset()
+				armorTracker.reset()
+				return
+			end
+			local now = os.clock()
+			refreshPing(now)
+			hpTracker.push(now, humanoid.Health)
+			local armor = armorValue()
+			if armor then
+				armorTracker.push(now, armor)
+			end
+			if state.busy or knocked(character) then
+				return
+			end
+
+			local useCfg = medic.UseStims
+			if useCfg.Enabled and now >= state.nextAt.stim and humanoid.Health < humanoid.MaxHealth - 0.5
+				and humanoid.Health <= threshold(hpTracker, useCfg) and #stimTools() > 0
+			then
+				state.nextAt.stim = now + useCfg.Cooldown
+				exclusive(useStim)
+				return
+			end
+
+			local armorCfg = medic.BuyArmor
+			if armorCfg.Enabled and now >= state.nextAt.armor and now >= (state.pausedUntil.armor or 0) then
+				if armor == nil then
+					warnOnce("armor", "BodyEffects.Armor not found: Auto Buy Armor needs it to know when to buy")
+				elseif armor < armorCfg.Limit and armor <= threshold(armorTracker, armorCfg) then
+					exclusive(buyTrip, "armor", armorCfg)
+					return
+				end
+			end
+
+			local stimCfg = medic.BuyStims
+			if stimCfg.Enabled and now >= state.nextAt.buystim and now >= (state.pausedUntil.buystim or 0) then
+				local extra = math.floor(hpTracker.rate() / math.max(stimCfg.DpsPerExtra, 1))
+				local wanted = math.clamp(stimCfg.MinStock + extra, stimCfg.MinStock, math.max(stimCfg.MinStock, stimCfg.MaxStock))
+				if stimCount() < wanted then
+					exclusive(buyTrip, "stim", stimCfg)
+					return
+				end
+			end
+		end
+
+		local connection = RunService.Heartbeat:Connect(function()
+			local ok, err = pcall(tick)
+			if not ok then
+				warnOnce("tick", "medic tick failed: " .. tostring(err))
+			end
+		end)
+		return {
+			stop = function()
+				connection:Disconnect()
+				state.busy = false
+				if link.moveOwner == "shop" then
+					link.moveLockUntil = 0
+				end
+				link.toolLockUntil = 0
+			end,
+		}
+	end)()
 
 	-- ====== color picker (same picker as visuals1.lua: saturation/value square, hue bar, hex + RGB fields) ======
 	-- Palette is re-sampled from the live menu on every open, so theme switches are picked up.
@@ -992,13 +1482,15 @@ return function(ui, page, panelObj)
 			pcall(function() c:Disconnect() end)
 		end
 		table.clear(uiConns)
+		medicKit.stop()
 	end
 	link.stopAim = function()
 		uninstall()
 		cleanupUi()
 	end
-	if colorKit and colorKit.menuGui then
-		colorKit.menuGui.Destroying:Connect(cleanupUi)
+	local menuGuiRef = panelObj:FindFirstAncestorOfClass("ScreenGui")
+	if menuGuiRef then
+		menuGuiRef.Destroying:Connect(cleanupUi)
 	end
 
 	-- ====== controls ======
@@ -1102,6 +1594,47 @@ return function(ui, page, panelObj)
 	ui.slider(panel, "Prediction Max Offset (studs)", 2, 60, CONFIG.Prediction.MaxOffset, function(v)
 		CONFIG.Prediction.MaxOffset = v
 	end)
+
+	-- Medic: the "dynamic number" = Base + what you are about to lose while the action completes (see the header).
+	local medicCfg = CONFIG.Medic
+	ui.slider(panel, "Damage Window (ms)", 500, 5000, math.floor(medicCfg.Dynamic.Window * 1000 + 0.5), function(v)
+		medicCfg.Dynamic.Window = v / 1000
+	end)
+	ui.slider(panel, "Burst Reserve (x10)", 0, 30, math.floor(medicCfg.Dynamic.BurstFactor * 10 + 0.5), function(v)
+		medicCfg.Dynamic.BurstFactor = v / 10
+	end)
+
+	ui.checkbox(panel, "Auto Use Stims", medicCfg.UseStims.Enabled, function(on) medicCfg.UseStims.Enabled = on end)
+	ui.slider(panel, "Stim Below HP (base)", 5, 95, medicCfg.UseStims.Base, function(v) medicCfg.UseStims.Base = v end)
+	ui.slider(panel, "Stim Reaction (ms)", 100, 2000, math.floor(medicCfg.UseStims.Reaction * 1000 + 0.5), function(v)
+		medicCfg.UseStims.Reaction = v / 1000
+	end)
+	ui.slider(panel, "Stim Max Threshold", 10, 200, medicCfg.UseStims.MaxThreshold, function(v)
+		medicCfg.UseStims.MaxThreshold = v
+	end)
+	ui.slider(panel, "Stim Cooldown (ms)", 300, 5000, math.floor(medicCfg.UseStims.Cooldown * 1000 + 0.5), function(v)
+		medicCfg.UseStims.Cooldown = v / 1000
+	end)
+
+	ui.checkbox(panel, "Auto Buy Armor", medicCfg.BuyArmor.Enabled, function(on) medicCfg.BuyArmor.Enabled = on end)
+	ui.slider(panel, "Armor Buy Below (base)", 0, 200, medicCfg.BuyArmor.Base, function(v) medicCfg.BuyArmor.Base = v end)
+	ui.slider(panel, "Armor Reaction (ms)", 200, 3000, math.floor(medicCfg.BuyArmor.Reaction * 1000 + 0.5), function(v)
+		medicCfg.BuyArmor.Reaction = v / 1000
+	end)
+	ui.slider(panel, "Armor Max Threshold", 10, 200, medicCfg.BuyArmor.MaxThreshold, function(v)
+		medicCfg.BuyArmor.MaxThreshold = v
+	end)
+	ui.slider(panel, "Armor Limit", 10, 300, medicCfg.BuyArmor.Limit, function(v) medicCfg.BuyArmor.Limit = v end)
+
+	ui.checkbox(panel, "Auto Buy Stims", medicCfg.BuyStims.Enabled, function(on) medicCfg.BuyStims.Enabled = on end)
+	ui.slider(panel, "Stim Stock Min", 0, 10, medicCfg.BuyStims.MinStock, function(v) medicCfg.BuyStims.MinStock = v end)
+	ui.slider(panel, "Stim Stock Max", 1, 15, medicCfg.BuyStims.MaxStock, function(v) medicCfg.BuyStims.MaxStock = v end)
+	ui.slider(panel, "Damage Per Extra Stim", 10, 200, medicCfg.BuyStims.DpsPerExtra, function(v)
+		medicCfg.BuyStims.DpsPerExtra = v
+	end)
+
+	ui.slider(panel, "Shop Stand Distance", 1, 8, medicCfg.Shop.StandDistance, function(v) medicCfg.Shop.StandDistance = v end)
+	ui.checkbox(panel, "Return After Buying", medicCfg.Shop.ReturnHome, function(on) medicCfg.Shop.ReturnHome = on end)
 
 	ui.slider(panel, "FOV Radius", 20, 600, CONFIG.FOV.Radius, function(v) CONFIG.FOV.Radius = v end)
 	ui.checkbox(panel, "Show FOV", CONFIG.FOV.Visible, function(on) CONFIG.FOV.Visible = on end)
