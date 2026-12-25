@@ -74,6 +74,8 @@ return function(ui, page, panelObj)
 	local CONFIG = {
 		RapidFire = {
 			RateMultiplier = 2, MinInterval = 0.04, HoldToFire = false, IgnoreCooldownAttribute = false,
+			Burst = 1,      -- Activates per due check (1-4); the game's own handler may still reject extras in the same instant
+			Stats = false,  -- print Activates/s and ShootGun FireServer calls/s every 2 s
 		},
 		BulletTeleport = { Distance = 3, Debug = false },
 		AutoUse = {
@@ -140,6 +142,18 @@ return function(ui, page, panelObj)
 			return base
 		end
 		return math.min(base, math.max(cfg.MinInterval, base / math.max(cfg.RateMultiplier, 1)))
+	end
+
+	local stat = { activations = 0, shots = 0 }
+	local function fireTool(tool) -- one place that fires: Rapid Fire hold-to-fire and Auto Use both use it
+		local count = math.clamp(math.floor(CONFIG.RapidFire.Burst), 1, 4)
+		for _ = 1, count do
+			if tool.Ammo.Value <= 0 then
+				break
+			end
+			stat.activations += 1
+			tool:Activate()
+		end
 	end
 
 	local function applyCooldowns()
@@ -277,7 +291,7 @@ return function(ui, page, panelObj)
 		table.insert(current.connections, UserInputService.WindowFocusReleased:Connect(function()
 			holding = false
 		end))
-		table.insert(current.connections, RunService.Heartbeat:Connect(function()
+		local function holdStep()
 			if not (CONFIG.RapidFire.HoldToFire and holding) then
 				return
 			end
@@ -289,9 +303,24 @@ return function(ui, page, panelObj)
 			local now = os.clock()
 			if now - lastActivate >= effectiveCooldown(base) then
 				lastActivate = now
-				tool:Activate()
+				fireTool(tool)
 			end
-		end))
+		end
+		-- three checks per frame instead of one: the next shot waits at most a third of a frame once the cooldown ends
+		table.insert(current.connections, RunService.Heartbeat:Connect(holdStep))
+		table.insert(current.connections, RunService.Stepped:Connect(holdStep))
+		table.insert(current.connections, RunService.RenderStepped:Connect(holdStep))
+
+		task.spawn(function() -- rate readout: Activates/s vs ShootGun calls/s tells you WHERE the cap is
+			while rapid == current do
+				task.wait(2)
+				if CONFIG.RapidFire.Stats then
+					print(("[Frost/Rage] rapid: %.1f Activates/s, %.1f ShootGun FireServer/s (needs Bullet Teleport on to count the latter)")
+						:format(stat.activations / 2, stat.shots / 2))
+				end
+				stat.activations, stat.shots = 0, 0
+			end
+		end)
 
 		task.spawn(function()
 			while rapid == current do
@@ -323,6 +352,9 @@ return function(ui, page, panelObj)
 	-- Called from the FireServer hook. Must not make colon calls: they would overwrite the pending namecall method.
 	local function rewriteShot(args)
 		local cfg = CONFIG.BulletTeleport
+		if args[1] == "ShootGun" then
+			stat.shots += 1
+		end
 		local shot = link.shot
 		if not (shot and shot.part.Parent and os.clock() - shot.time < 0.25) then
 			return false
@@ -1000,7 +1032,7 @@ return function(ui, page, panelObj)
 		end
 		if now - lastActivate >= effectiveCooldown(base) then
 			lastActivate = now
-			tool:Activate()
+			fireTool(tool)
 		end
 	end
 
@@ -1416,14 +1448,16 @@ return function(ui, page, panelObj)
 
 	-- pop-outs first (their controls give the kit its colors), rows after
 	local rapidPop = kit.newPop("Rapid Fire")
-	ui.slider(rapidPop.content, "Fire Rate Multiplier", 1, 8, CONFIG.RapidFire.RateMultiplier, function(v)
+	ui.slider(rapidPop.content, "Fire Rate Multiplier", 1, 20, CONFIG.RapidFire.RateMultiplier, function(v)
 		CONFIG.RapidFire.RateMultiplier = v
 		if rapid then applyCooldowns() end
 	end)
-	ui.slider(rapidPop.content, "Min Interval (ms)", 10, 200, math.floor(CONFIG.RapidFire.MinInterval * 1000 + 0.5), function(v)
+	ui.slider(rapidPop.content, "Min Interval (ms)", 1, 200, math.floor(CONFIG.RapidFire.MinInterval * 1000 + 0.5), function(v)
 		CONFIG.RapidFire.MinInterval = v / 1000
 		if rapid then applyCooldowns() end
 	end)
+	ui.slider(rapidPop.content, "Shots Per Check (burst)", 1, 4, CONFIG.RapidFire.Burst, function(v) CONFIG.RapidFire.Burst = v end)
+	ui.checkbox(rapidPop.content, "Print Fire Rate (2 s)", CONFIG.RapidFire.Stats, function(on) CONFIG.RapidFire.Stats = on end)
 	ui.checkbox(rapidPop.content, "Hold To Fire", CONFIG.RapidFire.HoldToFire, function(on) CONFIG.RapidFire.HoldToFire = on end)
 	ui.checkbox(rapidPop.content, "Clear Cooldown Attribute", CONFIG.RapidFire.IgnoreCooldownAttribute, function(on)
 		CONFIG.RapidFire.IgnoreCooldownAttribute = on
