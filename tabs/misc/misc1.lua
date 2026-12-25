@@ -11,6 +11,13 @@ local player = Players.LocalPlayer
 --   opts: {"slider",label,min,max,default[,divisor]} {"drop",label,options,default} {"check",label,default}
 --         {"color",label,Color3} {"button",label,fn}; value lands in f.v[lowercase label without spaces]
 --   hb/st/rs(f, dt, char, hum, hrp) run every frame while the feature is active; f.s is scratch, wiped on switch-off/respawn
+--
+-- Checkmark / mode behaviour (features that have a key):
+--   checkmark off            : nothing runs, the key does nothing
+--   checkmark on + Toggle    : key switches the module on/off, starts off (default)
+--   checkmark on + Hold      : runs only while the key is held
+--   checkmark on + Always    : runs whenever the checkmark is on, the key does nothing
+-- Features without a key simply run while the checkmark is on.
 local LIB = (function()
 
 local Players = game:GetService("Players")
@@ -394,13 +401,27 @@ M = function(ui, page, side, caption)
 		for _, i in ipairs(f.own) do pcall(i.Destroy, i) end
 		f.own, f.s = {}, {}
 	end
-	local function isActive(f)
-		if not f.on then return false end
-		if f.chip and f.chip.Parent then -- the mode lives in the chip label ("Z  Toggle"); the menu does not expose it
+
+	-- the mode lives in the chip label ("Z  Toggle"); the menu does not expose it any other way
+	local function syncMode(f)
+		if f.chip and f.chip.Parent then
 			local m = f.chip.Text:match("(%a+)$")
 			if MODE_WORD[m] then f.mode = m end
 		end
-		return f.mode ~= "Hold" or f.held
+	end
+
+	-- checkmark off          -> never runs (key does nothing)
+	-- checkmark on, no key   -> runs while checked
+	-- checkmark on + Toggle  -> key flips f.toggled (starts off); runs while flipped on
+	-- checkmark on + Hold    -> runs while the key is held
+	-- checkmark on + Always  -> runs whenever checked; the key does nothing
+	local function isActive(f)
+		if not f.on then return false end
+		if not f.def.key then return true end
+		syncMode(f)
+		if f.mode == "Always" then return true end
+		if f.mode == "Hold" then return f.held end
+		return f.toggled
 	end
 
 	local lastChar
@@ -468,7 +489,7 @@ M = function(ui, page, side, caption)
 	end
 
 	function B.feature(d)
-		local f = { def = d, on = false, held = false, active = false, mode = "Toggle", v = {}, s = {}, own = {} }
+		local f = { def = d, on = false, held = false, toggled = false, active = false, mode = "Toggle", v = {}, s = {}, own = {} }
 		B.F[d.id] = f
 		order[#order + 1] = f
 
@@ -484,17 +505,26 @@ M = function(ui, page, side, caption)
 		h:SetAttribute("Id", page.frame.Name .. "/" .. d.name)
 		local bind
 		if d.key then
-			bind = { key = d.key, mode = d.mode or "Toggle", onHold = function(down) f.held = down end }
-			if d.press then
-				bind.press = function()
-					if f.on then
+			bind = {
+				key = d.key, mode = d.mode or "Toggle",
+				onHold = function(down) f.held = f.on and down end,
+				press = function()
+					if not f.on then return end -- checkmark off: the key does nothing
+					syncMode(f)
+					if f.mode == "Always" then return end -- Always: the key does nothing
+					if d.press then -- one-shot features (Dash, Click TP) fire on the key
 						local ok, e = pcall(d.press, f, getChar())
 						if not ok then warnOnce(f, e) end
+					elseif f.mode == "Toggle" then
+						f.toggled = not f.toggled
 					end
-				end
-			end
+				end,
+			}
 		end
-		ui.checkbox(h, d.name, false, function(on) f.on = on end, bind)
+		ui.checkbox(h, d.name, false, function(on)
+			f.on = on
+			if not on then f.toggled, f.held = false, false end -- so Toggle always starts off
+		end, bind)
 		for _, c in ipairs(h:GetDescendants()) do
 			if c:IsA("TextButton") and MODE_WORD[c.Text:match("(%a+)$")] then
 				f.chip = c
@@ -612,6 +642,7 @@ return function(ui, page)
 			hrp.AssemblyLinearVelocity = Vector3.new(dir.X * speed, vel.Y, dir.Z * speed)
 		end }
 
+	-- one-shot: fires on the key while checked (Toggle / Hold); does nothing in Always
 	B.feature{ id = "dash", name = "Dash", key = KC.V, opts = { { "slider", "Power", 20, 300, 90 } },
 		press = function(f, _, hum, hrp)
 			if not hrp or os.clock() - (f.last or 0) < 0.4 then return end
@@ -704,6 +735,7 @@ return function(ui, page)
 			end
 		end }
 
+	-- one-shot: fires on the key while checked (Toggle / Hold); does nothing in Always
 	B.feature{ id = "clicktp", name = "Click TP", key = KC.T,
 		press = function(_, char, _, hrp)
 			if not (char and hrp) or typing() then return end
