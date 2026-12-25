@@ -32,8 +32,8 @@ return function(ui, page, panelObj)
 		RapidFire = {
 			RateMultiplier = 2,             -- 2 = twice the gun's own fire rate
 			MinInterval = 0.04,             -- seconds; effective cooldown never goes below this
-			HoldToFire = true,
-			IgnoreCooldownAttribute = true, -- CanShoot refuses while the tool has a "Cooldown" attribute; clear it locally
+			HoldToFire = false,
+			IgnoreCooldownAttribute = false, -- CanShoot refuses while the tool has a "Cooldown" attribute; clear it locally
 		},
 		BulletTeleport = {
 			Distance = 3,                   -- studs in front of the target where the reported muzzle origin is placed
@@ -337,23 +337,23 @@ return function(ui, page, panelObj)
 	-- ====== controls ======
 	local panel = ui.panel(page, 2, "Gun Mods")
 
-	-- A module runs only while its checkmark is on AND its key has switched it active.
-	-- The key never touches the checkmark: it is ignored while the checkmark is off, and unticking resets it.
-	local function gatedModule(target, name, key, apply)
-		local armed, keyOn = false, false
+	-- A module runs only while its checkmark is on AND its key is down (menu bind mode "Hold").
+	-- Hold never touches the checkmark, and the menu only reports a held key while the checkmark is on, so the module
+	-- shows up in the Keybinds panel exactly while it is really working. In the menu's "Always" mode it works whenever the
+	-- checkmark is on. In "Toggle" mode the menu flips the checkmark itself and no hold is ever reported, so the module
+	-- stays idle.
+	local function keyedModule(target, name, key, apply)
+		local armed, keyDown = false, false
 		ui.checkbox(target, name, false, function(on)
 			armed = on
-			if not on then keyOn = false end
-			apply(armed and keyOn)
-		end, { key = key, press = function()
-			if not armed then return end
-			keyOn = not keyOn
-			print(("[Frost/Rage] %s key %s"):format(name, keyOn and "on" or "off"))
-			apply(armed and keyOn)
+			apply(armed and keyDown)
+		end, { key = key, mode = "Hold", onHold = function(down)
+			keyDown = down
+			apply(armed and keyDown)
 		end })
 	end
 
-	gatedModule(panel, "Rapid Fire", Enum.KeyCode.B, function(active)
+	keyedModule(panel, "Rapid Fire", Enum.KeyCode.B, function(active)
 		if active then installRapid() else uninstallRapid() end
 	end)
 	ui.slider(panel, "Fire Rate Multiplier", 1, 8, CONFIG.RapidFire.RateMultiplier, function(v)
@@ -369,7 +369,7 @@ return function(ui, page, panelObj)
 		CONFIG.RapidFire.IgnoreCooldownAttribute = on
 	end)
 
-	gatedModule(panel, "Bullet Teleport", Enum.KeyCode.N, setTeleport)
+	keyedModule(panel, "Bullet Teleport", Enum.KeyCode.N, setTeleport)
 	ui.slider(panel, "Teleport Distance", 1, 20, CONFIG.BulletTeleport.Distance, function(v)
 		CONFIG.BulletTeleport.Distance = v
 	end)
