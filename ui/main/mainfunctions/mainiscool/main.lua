@@ -1,9 +1,13 @@
 --[[
-    Frost Client - menu layout
-    LocalScript in StarterPlayer > StarterPlayerScripts. Insert shows / hides (change it in Settings).
-    Everything is in this one script, except the tab panels: each tab (Combat, Visuals, World, Misc, Rage)
-    loads its left panel from tabs/<tab>/<tab>1.lua and its right panel from tabs/<tab>/<tab>2.lua on GitHub.
+    Frost Client - UI
+    ui/extras/main/mainfunctions/ui.lua
+
+    Started by loader.lua, which passes in the modules it downloaded:
+    modules.ui[name] = factory(context), modules.tabs[name] = compiled tab chunk.
 ]]
+
+local modules = ...
+if type(modules) ~= "table" then return warn("Frost: run loader.lua, not ui.lua") end
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -22,11 +26,6 @@ local LOGO_ID = "" -- optional: asset id of your uploaded FrostLogo.png, numbers
 local DISCORD_ID = "" -- optional: asset id of your uploaded DiscordIcon.png, numbers only
 local CLICK_SOUND = "rbxassetid://15675059323"
 local SNOW_COUNT = 110
-local REPO = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/tabs/" -- tabs/<tab>/<tab>1.lua + <tab>2.lua
-local PLAYERLIST = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/players/playerlist.lua"
-local TOPBAR = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/topbar.lua"
-local KEYBINDS = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/keybind.lua"
-local NOTIFY = "https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/extras/notfication.lua"
 local BAR_SPACE = 52 -- screen height kept free above the windows for the top bar
 local LIST_SIZE, LIST_GAP = Vector2.new(740, 480), 12 -- player list window, and its space from the menu
 
@@ -330,6 +329,13 @@ connect(RunService.RenderStepped, function(dt)
     end
 end)
 local function refreshSnow() snowLayer.Visible = menuOpen and snowEnabled end
+
+function modules.cleanup() -- loader.lua calls this if the UI fails partway through building
+    for _, c in ipairs(connections) do c:Disconnect() end
+    gui:Destroy()
+    blur:Destroy()
+    clickSound:Destroy()
+end
 
 -- ====== DRAGGING + HOLDING ======
 local drag, dragRelease
@@ -976,20 +982,14 @@ end
 local startCamera = workspace.CurrentCamera
 local startFov, startTime = startCamera and startCamera.FieldOfView, Lighting.ClockTime
 
--- ====== TAB CONTENT (loaded from GitHub) ======
+-- ====== TAB CONTENT (downloaded by loader.lua) ======
 -- Combat, Visuals, World, Misc and Rage each get two empty background panels.
 -- The left panel is filled by tabs/<tab>/<tab>1.lua and the right panel by tabs/<tab>/<tab>2.lua.
 -- A remote file gets (ui, page, panel) and can either `return function(ui, page, panel) ... end`
 -- or read them with `local ui, page, panel = ...`. Calling ui.panel(page, 1 or 2, "Title") returns the
 -- empty background panel for that side; ui.checkbox / ui.slider / etc. then add controls to it.
 
-local function fetch(url)
-    local ok, body = pcall(function() return game:HttpGet(url) end)
-    if ok and type(body) == "string" and body ~= "" and not body:match("^404") then return body end
-    return nil
-end
-
-local function loadPanel(baseUi, tabName, fileName, panelObj, page, side)
+local function loadPanel(baseUi, fileName, panelObj, page, side)
     -- Remote files are written as function(ui, page) and call ui.panel(page, side, title).
     -- That call hands back the empty background panel that already exists instead of making a second one.
     local ui = table.clone(baseUi)
@@ -1001,18 +1001,9 @@ local function loadPanel(baseUi, tabName, fileName, panelObj, page, side)
         end
         return panel(target, whichSide, title)
     end
+    local chunk = modules.tabs[fileName]
+    if not chunk then return end -- the loader already warned
     task.spawn(function()
-        local url = REPO .. tabName:lower() .. "/" .. fileName .. ".lua"
-        local source = fetch(url)
-        if not source then
-            warn("Frost: could not download " .. url)
-            return
-        end
-        local chunk, err = loadstring(source, "=" .. fileName)
-        if not chunk then
-            warn("Frost: " .. fileName .. ".lua failed to compile: " .. tostring(err))
-            return
-        end
         local ok, result = pcall(chunk, ui, page, panelObj)
         if ok and type(result) == "function" then ok, result = pcall(result, ui, page, panelObj) end
         if not ok then warn("Frost: " .. fileName .. ".lua errored: " .. tostring(result)) end
@@ -1027,12 +1018,12 @@ do
         local left = panel(page, 1, "Main") -- empty, filled by <tab>1.lua
         local right = panel(page, 2, "Extra") -- empty, filled by <tab>2.lua
         local key = name:lower()
-        loadPanel(ui, name, key .. "1", left, page, 1)
-        loadPanel(ui, name, key .. "2", right, page, 2)
+        loadPanel(ui, key .. "1", left, page, 1)
+        loadPanel(ui, key .. "2", right, page, 2)
     end
 end
 
--- ====== PLAYER LIST + TOP BAR + KEYBINDS + WATERMARK (loaded from GitHub) ======
+-- ====== PLAYER LIST + TOP BAR + KEYBINDS + WATERMARK (downloaded by loader.lua) ======
 local playerList, topBar, notice -- set once their files have loaded
 local visible = false -- the whole UI (Insert)
 local menuShown, listShown = true, false -- which windows the top bar has open
@@ -1081,16 +1072,9 @@ table.insert(switchOffs, function() -- Unload UI
     if binds.keyPanel then binds.keyPanel:Unload() end
 end)
 
-local function loadModule(url, name, context) -- the remote file returns function(context) -> object
-    local ok, source = pcall(function() return game:HttpGet(url) end)
-    if not ok or type(source) ~= "string" or source == "" or source:match("^404") then
-        return warn("Frost: could not download " .. name)
-    end
-    local chunk, err = loadstring(source, "=" .. name)
-    if not chunk then return warn("Frost: " .. name .. " failed to compile: " .. tostring(err)) end
-    local ran, factory = pcall(chunk)
-    if not ran or type(factory) ~= "function" then return warn("Frost: " .. name .. " is empty or errored: " .. tostring(factory)) end
-    if not gui.Parent then return end -- unloaded while downloading
+local function loadModule(name, context)
+    local factory = modules.ui[name]
+    if not factory or not gui.Parent then return end -- failed to download, or unloaded
     local made, result = pcall(factory, context)
     if not made then return warn("Frost: " .. name .. " errored: " .. tostring(result)) end
     return result
@@ -1098,14 +1082,13 @@ end
 
 task.spawn(function()
     if not gui.Parent then gui.AncestryChanged:Wait() end -- these need the menu on screen
-    playerList = loadModule(PLAYERLIST, "playerlist.lua", { Theme = Theme, Gui = gui })
+    playerList = loadModule("playerlist", { Theme = Theme, Gui = gui })
     if not gui.Parent then return end
-    binds.watermark = loadModule("https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/watermark.lua",
-        "watermark.lua", { Theme = Theme, Gui = gui })
+    binds.watermark = loadModule("watermark", { Theme = Theme, Gui = gui })
     if not gui.Parent then return end
-    binds.keyPanel = loadModule(KEYBINDS, "keybind.lua", { Theme = Theme, Gui = gui, Binds = binds })
+    binds.keyPanel = loadModule("keybind", { Theme = Theme, Gui = gui, Binds = binds })
     if not gui.Parent then return end
-    topBar = loadModule(TOPBAR, "topbar.lua", { Theme = Theme, Gui = gui, Items = {
+    topBar = loadModule("topbar", { Theme = Theme, Gui = gui, Items = {
         { name = "Menu", icon = "menu", isOn = function() return menuShown end, toggle = function()
             menuShown = not menuShown
             refreshUI()
@@ -1122,14 +1105,13 @@ task.spawn(function()
     if not gui.Parent then return end
     if not topBar then listShown = true end -- without the bar, keep the list reachable
     refreshUI()
-    notice = loadModule(NOTIFY, "notfication.lua", { Theme = Theme, Gui = gui })
+    notice = loadModule("notfication", { Theme = Theme, Gui = gui })
     if notice and gui.Parent then refreshUI() end
     if not gui.Parent then return end
-    binds.modDetect = loadModule("https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/main/mainfunctions/moddetection.lua",
-        "moddetection.lua", { Theme = Theme, Gui = gui, Enabled = binds.modDetectOn,
-            Notify = function(title, message, seconds)
-                if notice then notice:Notify(title, message, seconds) end
-            end })
+    binds.modDetect = loadModule("moddetection", { Theme = Theme, Gui = gui, Enabled = binds.modDetectOn,
+        Notify = function(title, message, seconds)
+            if notice then notice:Notify(title, message, seconds) end
+        end })
 end)
 
 -- ====== SETTINGS TAB ======
@@ -1772,8 +1754,16 @@ connect(UserInputService.InputEnded, function(input)
     end
 end)
 
-gui.Parent = player:WaitForChild("PlayerGui")
-setVisible(true)
+do
+    -- the loading card grows into the menu first, then the menu appears in place underneath it
+    local morphed = modules.morph and select(2, pcall(modules.morph, WINDOW, scale.Scale)) == true
+    local wanted = animations
+    gui.Parent = player:WaitForChild("PlayerGui")
+    if morphed then animations = false end -- no second pop-in on top of the morph
+    setVisible(true)
+    animations = wanted
+    if morphed then task.spawn(pcall, modules.reveal) end
+end
 
 -- ====== SERVER HOP POPUP HOOK ======
 -- Queues ui/extras/popup.lua for the next server, which asks "Use Frost Client in this game?".
