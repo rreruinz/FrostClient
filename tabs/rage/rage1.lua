@@ -823,20 +823,78 @@ return function(ui, page, panelObj)
 	-- ====== controls ======
 	local panel = ui.panel(page, 1, "Silent Aim")
 
-	-- A module runs only while its checkmark is on AND its key is down (menu bind mode "Hold").
-	-- Hold never touches the checkmark, and the menu only reports a held key while the checkmark is on, so the module
-	-- shows up in the Keybinds panel exactly while it is really working. In the menu's "Always" mode it works whenever the
-	-- checkmark is on. In "Toggle" mode the menu flips the checkmark itself and no hold is ever reported, so the module
-	-- stays idle.
+	-- Menu checkbox bind semantics for a Rage module (the key never touches the checkmark):
+	--   checkmark off          -> module off, the key does nothing
+	--   checkmark on + Toggle  -> the key switches the module on / off (starts off)
+	--   checkmark on + Hold    -> module works while the key is held
+	--   checkmark on + Always  -> module works while the checkmark is on (not listed in the Keybinds panel)
+	-- The menu's checkbox owns the bind table; it is found through the upvalues of ui.checkbox and its flip / enabled /
+	-- setMode entries are replaced so Toggle flips a separate key flag and the Keybinds panel lists only working modules.
+	local function findBind(onHoldFn)
+		if type(debug.getupvalues) ~= "function" then
+			return nil
+		end
+		local okUp, upvalues = pcall(debug.getupvalues, ui.checkbox)
+		if not okUp or type(upvalues) ~= "table" then
+			return nil
+		end
+		for _, value in pairs(upvalues) do
+			if type(value) == "table" then
+				local last = value[#value]
+				if type(last) == "table" and last.onHold == onHoldFn then
+					return last
+				end
+			end
+		end
+		return nil
+	end
+
 	local function keyedModule(target, name, key, apply)
-		local armed, keyDown = false, false
+		local armed, keyOn, lastDown = false, false, false
+		local bind = nil
+		local function active()
+			if not armed then return false end
+			if not bind then return lastDown end -- fallback: only the menu's own Hold / Always reports reach the module
+			if bind.mode == "Toggle" then return keyOn end
+			if bind.mode == "Hold" then return bind.held == true end
+			return true
+		end
+		local function refresh()
+			apply(active())
+		end
+		local function onHold(down)
+			lastDown = down
+			refresh()
+		end
 		ui.checkbox(target, name, false, function(on)
 			armed = on
-			apply(armed and keyDown)
-		end, { key = key, mode = "Hold", onHold = function(down)
-			keyDown = down
-			apply(armed and keyDown)
-		end })
+			if not on then keyOn = false end
+			refresh()
+		end, { key = key, mode = "Toggle", onHold = onHold })
+
+		bind = findBind(onHold)
+		if not bind then
+			warn("[Frost/Rage] could not reach the menu's bind table for " .. name
+				.. ": set its key mode to Hold or Always (Toggle would flip the checkmark and leave the module idle)")
+			return
+		end
+		bind.flip = function()
+			if armed then
+				keyOn = not keyOn
+				refresh()
+			end
+		end
+		bind.enabled = function() -- also what the Keybinds panel reads: listed only while the module is really working
+			if bind.mode == "Toggle" then return armed and keyOn end
+			if bind.mode == "Hold" then return armed end -- lets the menu register the held key; the panel also needs held
+			return false
+		end
+		local menuSetMode = bind.setMode
+		bind.setMode = function(mode)
+			keyOn = false
+			menuSetMode(mode)
+			refresh()
+		end
 	end
 
 	keyedModule(panel, "Silent Aim", Enum.KeyCode.V, function(active)
