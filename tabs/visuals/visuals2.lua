@@ -619,6 +619,19 @@ local function buildKit(ui, page, main, panelTitle, uiConns, saved)
 		return nil
 	end
 
+	-- the menu's accent color (end of a real slider's gradient). Needs a slider inside samplePop already, so call it
+	-- right after that pop's slider is created; the result is the "theme" default for every color that used to be pink
+	function K.sampleTheme(samplePop)
+		for _, d in ipairs(samplePop.content:GetDescendants()) do
+			if d:IsA("UIGradient") then
+				local points = d.Color.Keypoints
+				Pal.Accent = points[#points].Value
+				break
+			end
+		end
+		return Pal.Accent
+	end
+
 	---------------------------------------------------------------- finishing passes
 	-- call after every pop-out is filled and BEFORE the rows: samples Text / SurfaceHi / Accent from the menu's own
 	-- dropdown and slider (samplePop must contain at least one of each, the dropdown before any checkbox)
@@ -1277,6 +1290,10 @@ return function(ui, page, panel)
 	ui.dropdown(tracerPop.content, "Origin", { "Bottom", "Center", "Top", "Mouse" }, "Bottom", set("TracerOrigin"))
 	ui.dropdown(tracerPop.content, "Target", { "Root", "Head" }, "Root", set("TracerTarget"))
 	ui.slider(tracerPop.content, "Thickness", 1, 4, 1, set("TracerThickness"))
+	-- default colors follow the menu theme (a slider now exists, so the accent can be read)
+	local ACCENT = K.sampleTheme(tracerPop)
+	S.TracerColor, S.HeadDotColor, S.LookColor, S.ArrowColor = ACCENT, ACCENT, ACCENT, ACCENT
+	S.RadarBorder, S.RadarDot = ACCENT, ACCENT
 	color(tracerPop.content, "Tracer Color", "TracerColor", "ext.tracer")
 
 	local skelPop = K.pop("Skeleton")
