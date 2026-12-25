@@ -71,6 +71,42 @@ end
 return function(ui, page, panel)
 	local running = true
 	local held = false -- set by the keybind's onHold
+	local aimBind, aimKeyOn = nil, false
+	-- The menu's checkbox owns the bind table; it is found through the upvalues of ui.checkbox (same as rage2.lua).
+	-- Toggle then flips a separate key flag (the checkmark stays put) and the Keybinds panel lists only working modules.
+	local function findBind(onHoldFn)
+		if type(debug.getupvalues) ~= "function" then return nil end
+		local okUp, upvalues = pcall(debug.getupvalues, ui.checkbox)
+		if not okUp or type(upvalues) ~= "table" then return nil end
+		for _, value in pairs(upvalues) do
+			if type(value) == "table" then
+				local last = value[#value]
+				if type(last) == "table" and last.onHold == onHoldFn then return last end
+			end
+		end
+		return nil
+	end
+	local function takeOver(onHoldFn, name, getOn, getKey, setKey)
+		local b = findBind(onHoldFn)
+		if not b then
+			warn("[Frost] could not reach the menu's bind table for " .. name .. ": set its key mode to Hold or Always")
+			return nil
+		end
+		b.flip = function()
+			if getOn() then setKey(not getKey()) end
+		end
+		b.enabled = function() -- also what the Keybinds panel reads
+			if b.mode == "Toggle" then return getOn() and getKey() end
+			if b.mode == "Hold" then return getOn() end -- lets the menu register the held key; the panel also needs held
+			return false
+		end
+		local menuSetMode = b.setMode
+		b.setMode = function(m)
+			setKey(false)
+			if menuSetMode then menuSetMode(m) end
+		end
+		return b
+	end
 	local armed = false
 	local target, lockPlr = nil, nil
 	local resX, resY = 0, 0
@@ -328,6 +364,13 @@ return function(ui, page, panel)
 		end
 		return mode
 	end
+	-- Hold: while the key is down. Toggle: while the key flag is on (checkmark must be on). Always: while checked.
+	local function aimOn()
+		local m = aimBind and aimBind.mode or currentMode()
+		if m == "Hold" then return held end
+		if aimBind and m == "Toggle" then return aimKeyOn end
+		return true
+	end
 
 	---------------------------------------------------------------- main step
 	local function resetLock()
@@ -338,7 +381,7 @@ return function(ui, page, panel)
 	local function step(dt)
 		if not running then return end
 		-- nothing happens while the menu is on screen
-		armed = S.Enabled and uiHidden() and (currentMode() ~= "Hold" or held)
+		armed = S.Enabled and uiHidden() and aimOn()
 		if not armed then
 			if target ~= nil or lockPlr ~= nil then resetLock() end
 			return
@@ -837,13 +880,19 @@ return function(ui, page, panel)
 	end
 
 	header(colA, "Aim")
+	local function aimOnHold(down) held = down end
 	local aimHolder = checkRow(colA, "Aim Assist", false, function(on)
 		S.Enabled = on
-		if not on then resetLock() end
+		if not on then
+			aimKeyOn = false
+			resetLock()
+		end
 	end, {
 		key = Enum.UserInputType.MouseButton2, mode = "Hold",
-		onHold = function(down) held = down end,
+		onHold = aimOnHold,
 	}, aimPop)
+	aimBind = takeOver(aimOnHold, "Aim Assist", function() return S.Enabled end,
+		function() return aimKeyOn end, function(v) aimKeyOn = v end)
 	for _, d in ipairs(aimHolder:GetDescendants()) do
 		if d:IsA("TextButton") then
 			local m = d.Text:match("(%a+)$")
