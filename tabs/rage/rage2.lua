@@ -337,8 +337,24 @@ return function(ui, page, panelObj)
 	-- ====== controls ======
 	local panel = ui.panel(page, 2, "Gun Mods")
 
-	ui.checkbox(panel, "Rapid Fire", false, function(on)
-		if on then installRapid() else uninstallRapid() end
+	-- A module runs only while its checkmark is on AND its key has switched it active.
+	-- The key never touches the checkmark: it is ignored while the checkmark is off, and unticking resets it.
+	local function gatedModule(target, name, key, apply)
+		local armed, keyOn = false, false
+		ui.checkbox(target, name, false, function(on)
+			armed = on
+			if not on then keyOn = false end
+			apply(armed and keyOn)
+		end, { key = key, press = function()
+			if not armed then return end
+			keyOn = not keyOn
+			print(("[Frost/Rage] %s key %s"):format(name, keyOn and "on" or "off"))
+			apply(armed and keyOn)
+		end })
+	end
+
+	gatedModule(panel, "Rapid Fire", Enum.KeyCode.B, function(active)
+		if active then installRapid() else uninstallRapid() end
 	end)
 	ui.slider(panel, "Fire Rate Multiplier", 1, 8, CONFIG.RapidFire.RateMultiplier, function(v)
 		CONFIG.RapidFire.RateMultiplier = v
@@ -353,7 +369,7 @@ return function(ui, page, panelObj)
 		CONFIG.RapidFire.IgnoreCooldownAttribute = on
 	end)
 
-	ui.checkbox(panel, "Bullet Teleport (needs Silent Aim)", false, setTeleport)
+	gatedModule(panel, "Bullet Teleport", Enum.KeyCode.N, setTeleport)
 	ui.slider(panel, "Teleport Distance", 1, 20, CONFIG.BulletTeleport.Distance, function(v)
 		CONFIG.BulletTeleport.Distance = v
 	end)
