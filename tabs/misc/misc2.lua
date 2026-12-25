@@ -25,7 +25,7 @@ local genv = getgenv()
 --
 -- Checkmark / mode behaviour (features that have a key):
 --   checkmark off            : nothing runs, the key does nothing
---   checkmark on + Toggle    : the key flips the checkmark (the menu does this), module runs while it is on (default)
+--   checkmark on + Toggle    : key switches the module on/off, starts off (default)
 --   checkmark on + Hold      : runs only while the key is held
 --   checkmark on + Always    : runs whenever the checkmark is on, the key does nothing
 -- Features without a key simply run while the checkmark is on.
@@ -401,6 +401,20 @@ M = function(ui, page, side, caption)
 		}, body)
 	end
 
+	-- The menu's checkbox owns the bind table; it is found through the upvalues of ui.checkbox (same trick as rage2.lua).
+	local function findBind(onHoldFn)
+		if type(debug.getupvalues) ~= "function" then return nil end
+		local okUp, upvalues = pcall(debug.getupvalues, ui.checkbox)
+		if not okUp or type(upvalues) ~= "table" then return nil end
+		for _, value in pairs(upvalues) do
+			if type(value) == "table" then
+				local last = value[#value]
+				if type(last) == "table" and last.onHold == onHoldFn then return last end
+			end
+		end
+		return nil
+	end
+
 	---------------------------------------------------------------- engine
 	local function warnOnce(f, err)
 		if not f.warned then
@@ -415,7 +429,9 @@ M = function(ui, page, side, caption)
 
 	-- the mode lives in the chip label ("Z  Toggle"); the menu does not expose it any other way
 	local function syncMode(f)
-		if f.chip and f.chip.Parent then
+		if f.bind then
+			f.mode = f.bind.mode
+		elseif f.chip and f.chip.Parent then
 			local m = f.chip.Text:match("(%a+)$")
 			if MODE_WORD[m] then f.mode = m end
 		end
@@ -430,8 +446,9 @@ M = function(ui, page, side, caption)
 		if not f.on then return false end
 		if not f.def.key then return true end
 		syncMode(f)
+		if f.mode == "Always" then return true end
 		if f.mode == "Hold" then return f.held end
-		return true -- Toggle / Always: the menu itself flips the checkmark, so on means active
+		return f.toggled
 	end
 
 	local lastChar
@@ -513,28 +530,49 @@ M = function(ui, page, side, caption)
 		local row = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextRow() }, body)
 		local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, pop and -32 or 0, 1, 0) }, row)
 		h:SetAttribute("Id", page.frame.Name .. "/" .. d.name)
-		local bind
+		local bind, onHold
+		local function fire() -- one-shot features (Dash, Click TP)
+			local ok, e = pcall(d.press, f, getChar())
+			if not ok then warnOnce(f, e) end
+		end
 		if d.key then
-			-- A bind WITHOUT `press` is a normal menu bind: it gets the Hold/Toggle/Always picker and is listed in
-			-- the Keybinds panel (keybind.lua skips every bind that has `press`). Only one-shot features need it.
-			bind = {
-				key = d.key, mode = d.mode or "Toggle",
-				onHold = function(down) f.held = f.on and down end,
-			}
-			if d.press then -- one-shot features (Dash, Click TP) fire on the key
-				bind.press = function()
-					if not f.on then return end -- checkmark off: the key does nothing
-					syncMode(f)
-					if f.mode == "Always" then return end
-					local ok, e = pcall(d.press, f, getChar())
-					if not ok then warnOnce(f, e) end
-				end
+			onHold = function(down)
+				f.held = f.on and down
+				if down and d.press and f.on and f.mode == "Hold" then fire() end
 			end
+			bind = { key = d.key, mode = d.mode or "Toggle", onHold = onHold }
 		end
 		ui.checkbox(h, d.name, false, function(on)
 			f.on = on
 			if not on then f.toggled, f.held = false, false end -- so Toggle always starts off
 		end, bind)
+		-- Menu checkbox bind semantics (the key never touches the checkmark):
+		--   checkmark off -> nothing runs;  on + Toggle -> the key flips a separate flag;  on + Hold -> while held;
+		--   on + Always -> runs while checked. The Keybinds panel lists only modules that are really working.
+		local mb = bind and findBind(onHold)
+		if bind and not mb then
+			warn("[Frost misc] could not reach the menu's bind table for " .. d.name .. ": set its key mode to Hold or Always")
+		elseif mb then
+			f.bind = mb
+			mb.flip = function()
+				if not f.on then return end
+				if d.press then
+					if mb.mode == "Toggle" then fire() end
+				elseif mb.mode == "Toggle" then
+					f.toggled = not f.toggled
+				end
+			end
+			mb.enabled = function()
+				if mb.mode == "Toggle" then return f.on and not d.press and f.toggled end
+				if mb.mode == "Hold" then return f.on end -- lets the menu register the held key; the panel also needs held
+				return false
+			end
+			local menuSetMode = mb.setMode
+			mb.setMode = function(mode)
+				f.toggled = false
+				if menuSetMode then menuSetMode(mode) end
+			end
+		end
 		for _, c in ipairs(h:GetDescendants()) do
 			if c:IsA("TextButton") and MODE_WORD[c.Text:match("(%a+)$")] then
 				f.chip = c
