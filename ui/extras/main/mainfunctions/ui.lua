@@ -1163,7 +1163,62 @@ do
     -- left panel: configs
     local left = panel(pages.Settings, 1, "Configs")
     local configs, selected, rows = {}, nil, {}
-    local remote -- server saving; configs last for this session only without it
+    local remote -- server saving; optional extra on top of the disk files below
+
+    -- Disk storage: one JSON file per config in the executor's workspace folder. That folder is the same in
+    -- every game, so configs saved in one game show up in the list in the next one.
+    -- Needs writefile / readfile / isfolder / makefolder / listfiles; without them configs last for this session only.
+    local disk = { dir = "FrostClient/configs" }
+    do
+        local HttpService = game:GetService("HttpService")
+        local api = type(writefile) == "function" and type(readfile) == "function"
+            and type(isfolder) == "function" and type(makefolder) == "function"
+            and type(listfiles) == "function"
+        if api then
+            for _, folder in ipairs({ "FrostClient", disk.dir }) do
+                if not isfolder(folder) then pcall(makefolder, folder) end
+            end
+            api = isfolder(disk.dir)
+        end
+        disk.ok = api
+        function disk.valid(name) -- only characters that are safe in a file name
+            return type(name) == "string" and name ~= "" and name:match("^[%w _%-]+$") ~= nil
+        end
+        function disk.path(name) return disk.dir .. "/" .. name .. ".json" end
+        function disk.save(name, data)
+            if not disk.valid(name) then
+                warn("Frost: config '" .. tostring(name) .. "' has characters that cannot be used in a file name; not saved to disk")
+                return false
+            end
+            local ok, err = pcall(function() writefile(disk.path(name), HttpService:JSONEncode(data)) end)
+            if not ok then warn("Frost: could not write config '" .. name .. "': " .. tostring(err)) end
+            return ok
+        end
+        function disk.delete(name)
+            if not disk.valid(name) then return end
+            if type(delfile) == "function" and type(isfile) == "function" and isfile(disk.path(name)) then
+                local ok, err = pcall(delfile, disk.path(name))
+                if not ok then warn("Frost: could not delete config '" .. name .. "': " .. tostring(err)) end
+            end
+        end
+        function disk.loadAll(into) -- fills into[name] = data from the folder
+            local okList, files = pcall(listfiles, disk.dir)
+            if not okList or type(files) ~= "table" then return end
+            for _, path in ipairs(files) do
+                local name = tostring(path):match("([^/\\]+)%.json$")
+                if name then
+                    local okRead, raw = pcall(readfile, path)
+                    local okParse, data = false, nil
+                    if okRead then okParse, data = pcall(HttpService.JSONDecode, HttpService, raw) end
+                    if okParse and type(data) == "table" then
+                        into[name] = data
+                    else
+                        warn("Frost: skipped unreadable config file '" .. name .. ".json'")
+                    end
+                end
+            end
+        end
+    end
 
     local listBox = frame({ BackgroundColor3 = Theme.Surface, Size = u2(1, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nextOrder(), Parent = left },
@@ -1193,6 +1248,9 @@ do
     end
 
     local function persist(name)
+        if disk.ok then
+            if configs[name] then disk.save(name, configs[name]) else disk.delete(name) end
+        end
         if not remote then return end
         task.spawn(function()
             local ok, saved = pcall(remote.InvokeServer, remote, "set", name, configs[name])
@@ -1246,7 +1304,8 @@ do
         BorderSizePixel = 0, Size = u2(1, 0, 0, 30), LayoutOrder = nextOrder(), Parent = left,
     }, { corner(6), padding(0, 10) })
     button(left, "Create config", function()
-        local name = nameBox.Text:match("^%s*(.-)%s*$"):sub(1, 30)
+        -- letters, digits, spaces, "_" and "-" only, because the name becomes a file name
+        local name = nameBox.Text:gsub("[^%w _%-]", ""):sub(1, 30):match("^%s*(.-)%s*$")
         if name == "" then return end
         configs[name], selected, nameBox.Text = snapshot(), name, ""
         persist(name)
@@ -1254,6 +1313,8 @@ do
         render()
         fresh = nil
     end)
+
+    if disk.ok then disk.loadAll(configs) end -- configs saved earlier, in this or any other game
     render()
 
     task.spawn(function()
