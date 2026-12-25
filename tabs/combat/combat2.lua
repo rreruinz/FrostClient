@@ -167,6 +167,50 @@ return function(ui, page, panel)
 		return "Toggle"
 	end
 
+	local trigBind, siBind, trigKeyOn, siKeyOn = nil, nil, false, false
+	-- The menu's checkbox owns the bind table; it is found through the upvalues of ui.checkbox (same as rage2.lua).
+	-- Toggle then flips a separate key flag (the checkmark stays put) and the Keybinds panel lists only working modules.
+	local function findBind(onHoldFn)
+		if type(debug.getupvalues) ~= "function" then return nil end
+		local okUp, upvalues = pcall(debug.getupvalues, ui.checkbox)
+		if not okUp or type(upvalues) ~= "table" then return nil end
+		for _, value in pairs(upvalues) do
+			if type(value) == "table" then
+				local last = value[#value]
+				if type(last) == "table" and last.onHold == onHoldFn then return last end
+			end
+		end
+		return nil
+	end
+	local function takeOver(onHoldFn, name, getOn, getKey, setKey)
+		local b = findBind(onHoldFn)
+		if not b then
+			warn("[Frost] could not reach the menu's bind table for " .. name .. ": set its key mode to Hold or Always")
+			return nil
+		end
+		b.flip = function()
+			if getOn() then setKey(not getKey()) end
+		end
+		b.enabled = function() -- also what the Keybinds panel reads
+			if b.mode == "Toggle" then return getOn() and getKey() end
+			if b.mode == "Hold" then return getOn() end -- lets the menu register the held key; the panel also needs held
+			return false
+		end
+		local menuSetMode = b.setMode
+		b.setMode = function(m)
+			setKey(false)
+			if menuSetMode then menuSetMode(m) end
+		end
+		return b
+	end
+	-- Hold: while the key is down. Toggle: while the key flag is on (checkmark must be on). Always: while checked.
+	local function gate(bind, chip, held, keyOn)
+		local m = bind and bind.mode or modeOf(chip)
+		if m == "Hold" then return held end
+		if bind and m == "Toggle" then return keyOn end
+		return true
+	end
+
 	---------------------------------------------------------------- shared helpers
 	local infoCache = {}
 	local function getInfo(plr)
@@ -637,7 +681,7 @@ return function(ui, page, panel)
 	end
 
 	local function trigArm()
-		local on = running and Tr.Enabled and uiHidden() and (modeOf(trigChip) ~= "Hold" or trigHeld)
+		local on = running and Tr.Enabled and uiHidden() and gate(trigBind, trigChip, trigHeld, trigKeyOn)
 		if on ~= trigArmed then
 			trigArmed = on
 			if not on then
@@ -917,7 +961,7 @@ return function(ui, page, panel)
 	end
 
 	local function siArm()
-		local on = running and Si.Enabled and uiHidden() and (modeOf(siChip) ~= "Hold" or siHeld)
+		local on = running and Si.Enabled and uiHidden() and gate(siBind, siChip, siHeld, siKeyOn)
 		siArmed = on and true or false
 		return siArmed
 	end
@@ -1411,16 +1455,20 @@ return function(ui, page, panel)
 	end
 
 	header("Triggerbot")
+	local function trigOnHold(down) trigHeld = down end
 	local trigHolder = checkRow("Triggerbot", "Triggerbot", false, function(on)
 		Tr.Enabled = on
 		if not on then
+			trigKeyOn = false
 			stopFiring()
 			det.hit = false
 		end
 	end, {
 		key = Enum.KeyCode.T, mode = "Toggle",
-		onHold = function(down) trigHeld = down end,
+		onHold = trigOnHold,
 	}, trigPop)
+	trigBind = takeOver(trigOnHold, "Triggerbot", function() return Tr.Enabled end,
+		function() return trigKeyOn end, function(v) trigKeyOn = v end)
 	trigChip = findChip(trigHolder)
 	if not trigChip then warn("[Frost combat2] triggerbot keybind chip not found; assuming Toggle mode.") end
 	checkRow("Kill Chain (Zee Hood)", "Trigger Extras", false, set(Tr, "KillChain"))
@@ -1429,13 +1477,19 @@ return function(ui, page, panel)
 	gearRow("Checks", trigChecksPop)
 
 	header("Silent Aim")
+	local function siOnHold(down) siHeld = down end
 	local siHolder = checkRow("Silent Aim", "Silent Aim", false, function(on)
 		Si.Enabled = on
-		if not on then resetSilent() end
+		if not on then
+			siKeyOn = false
+			resetSilent()
+		end
 	end, {
 		key = Enum.KeyCode.V, mode = "Toggle",
-		onHold = function(down) siHeld = down end,
+		onHold = siOnHold,
 	}, siPop)
+	siBind = takeOver(siOnHold, "Silent Aim", function() return Si.Enabled end,
+		function() return siKeyOn end, function(v) siKeyOn = v end)
 	siChip = findChip(siHolder)
 	if not siChip then warn("[Frost combat2] silent aim keybind chip not found; assuming Toggle mode.") end
 	checkRow("Show Silent FOV", "Silent FOV", false, set(Si, "ShowFov"), nil, siFovPop)
