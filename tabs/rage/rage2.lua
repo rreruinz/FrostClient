@@ -1,9 +1,9 @@
 --[[
     Frost Client - Rage tab, RIGHT panel (tabs/rage/rage2.lua)
     Gun mods: Rapid Fire (cooldown upvalue patch + hold-to-fire), Bullet Teleport (FireServer origin rewrite),
-    and Auto Use (auto-fires at marked targets without you having to aim).
+    and Auto Use (auto-fires at marked targets without you having to aim), now with Teleport and HvH mode.
 
-    Cross-file contract on getgenv().FrostRage (shared with rage1.lua's Silent Aim):
+    Cross-file contract on getgenv().FrostRage (shared with rage1.lua's Silent Aim and medic):
       link.shot         - { part, time, position }; written by rage1.lua's GetAim wrapper, read here by rewriteShot
                            for Bullet Teleport. position is the predicted aim point.
       link.aimOn        - read here: true while rage1.lua's Silent Aim is installed. One of Auto Use's three
@@ -11,10 +11,18 @@
       link.autoOn       - set here: true only while Auto Use is actually engaged (requested AND Silent Aim,
                            Rapid Fire and Bullet Teleport are all currently on). rage1.lua reads this to decide
                            whether to override its FOV-based target pick with Auto Use's marked-target list.
+      link.hvhActive    - set here: true while Auto Use is engaged with Teleport or HvH on, i.e. this file is
+                           moving the character. rage1.lua's shop trips read it (no walking back home then).
       link.getTargets() - set here: returns an array of Player instances currently marked as Auto Use targets,
                            from either the Player List's "Target" status (env.FROST_PLAYER_STATUS, written by
                            ui/players/playerlist.lua) or a manual username list typed into this panel.
-      link.pickMarked(origin, range) - read here (set by rage1.lua): nearest alive marked target part.
+      link.pickMarked(origin, range, ignoreShield) - read here (set by rage1.lua): the marked target part picked by
+                           link.select.Mode. ignoreShield = true also returns targets that only have a respawn shield.
+      link.select       - read here (set by rage1.lua): { Mode, RotateInterval }; the Multi-Target controls write to it.
+      link.moveLockUntil - read here (set by rage1.lua during a shop trip): while os.clock() is below it this file
+                           does not write the character's CFrame and does not fire.
+      link.toolLockUntil - read here (set by rage1.lua during a stim use): while active this file neither equips
+                           nor fires guns.
       link.velocityOf(part) - read here (set by rage1.lua): smoothed target velocity, used to project the target
                            distance for weapon choice. Missing = treated as zero velocity.
 
@@ -25,17 +33,40 @@
     While engaged it shares Rapid Fire's own cooldown clock (lastActivate) so holding the mouse yourself and
     Auto Use firing never double the effective fire rate.
 
+    Speed: the work is split in two. acquire() (target pick, weapon choice, mode) runs once per Heartbeat. actFast()
+    (teleport follow, roam step, equip, fire) runs on RenderStepped, Stepped AND Heartbeat, so the first shot after the
+    cooldown ends, or after a target appears, waits at most a third of a frame. It measures its own elapsed time, so
+    movement speed does not depend on how many times per frame it runs. The weapon ladder is sorted once, not per frame.
+    The game's own per-shot cooldown (client patch from Rapid Fire plus whatever the server enforces) still limits the
+    fire rate; that part cannot be sped up from here.
+
+    Teleport (checkbox "Auto Use Teleport"): while Auto Use has a target, the character is placed next to it every tick
+    (Placement / Distance / Height / Speed, 0 speed = instant) and the weapon is chosen for that close distance.
+    HvH mode (checkbox "HvH Mode") turns Teleport on and in addition:
+      - picks the marked target at ANY distance (no gun range limit), because it teleports there;
+      - uses the short HvH weapon switch interval;
+      - "Pre-Position": a marked player that is alive but under a respawn shield is followed without ever being shot,
+        so the first shot lands the instant the shield drops;
+      - "Roam": when marked players are in the server but none can be targeted (dead / knocked out / respawning), the
+        character moves around the whole map at RoamSpeed, hovering RoamHover studs over the ground. Every step is
+        ray-checked against the ground, a point with no ground below (void) is never entered, and the last safe
+        position is the fallback. The map area is taken from SpawnLocations, shop items, players and your own position
+        (or a fixed RoamRadius around where roaming started);
+      - "Pre-Equip": the close-range weapon is held while waiting.
+    Multi-Target Select (Nearest / Lowest Health / Stick Until Dead / Rotate) is carried out by rage1.lua's pickMarked.
+
     Auto Use weapon ladder (tools in the Backpack, names include the brackets): the nearest alive marked target
     decides which gun is out. The smallest range that still covers the distance wins:
       distance <= 65  -> [TacticalShotgun]      distance <= 95 -> [Double-Barrel SG]      distance <= 250 -> [Revolver]
-    Beyond the largest range nothing is equipped or fired. A target that dies drops out of the pick, so the next
-    nearest live marked player (or none) decides. Equipping uses Humanoid:EquipTool, at most once per SwitchInterval.
-    The ranges are the user's numbers and are sliders below; the guns' own Range values were not measured here.
+    Beyond the largest range nothing is equipped or fired (unless Teleport / HvH brings you into range). A target that
+    dies drops out of the pick, so the next live marked player (or none) decides. Equipping uses Humanoid:EquipTool, at
+    most once per SwitchInterval. The ranges are the user's numbers and are sliders below; the guns' own Range values
+    were not measured here.
 
-    Predictive weapon choice: the gun is picked for the distance after a Lookahead window (target velocity minus
-    your own velocity), but only if that gun already covers the CURRENT distance, so a closing target switches down
-    as it enters range and a retreating target pre-switches up without ever leaving a gap where nothing can hit.
-    The held gun keeps Hysteresis extra studs of reach so a target hovering on a border does not flap the guns.
+    Predictive weapon choice (without Teleport): the gun is picked for the distance after a Lookahead window (target
+    velocity minus your own velocity), but only if that gun already covers the CURRENT distance, so a closing target
+    switches down as it enters range and a retreating target pre-switches up without ever leaving a gap where nothing
+    can hit. The held gun keeps Hysteresis extra studs of reach so a target hovering on a border does not flap the guns.
     With SkipEmpty, guns with no ammo or mid-reload are skipped for the next gun that covers the distance. Not
     measured: whether swapping away from a reloading gun cancels the reload in this game (hence the checkbox).
 
@@ -43,6 +74,9 @@
       GunHandler.GetCanShoot; tool children ShootingCooldown / Ammo; tool attributes "Cooldown" / "Reloading";
       the Activated handler's script source contains "GunClient";
       ReplicatedStorage.MainRemotes.MainRemoteEvent:FireServer("ShootGun", _, origin, list, hitPos, hitInstance)
+    Not measured: whether the server or an anti-cheat reacts to the teleports (misc2.lua loads spoofers/disabler.lua,
+    which is not part of this rebuild), the map's size and shape (roam bounds are derived at runtime), and whether the
+    map's ground parts are what the ground ray hits (decorative parts with CanCollide off are ignored).
 ]]
 return function(ui, page, panelObj)
 	local Players = game:GetService("Players")
@@ -61,6 +95,7 @@ return function(ui, page, panelObj)
 	end
 	env.FrostRageRewrite = nil
 	link.autoOn = false -- Auto Use dependency flag read by rage1.lua; set true/false below as Auto Use (dis)engages
+	link.hvhActive = false
 
 	local player = Players.LocalPlayer
 
@@ -87,6 +122,24 @@ return function(ui, page, panelObj)
 				{ name = "[TacticalShotgun]", range = 65 },
 				{ name = "[Double-Barrel SG]", range = 95 },
 				{ name = "[Revolver]", range = 250 },
+			},
+			Teleport = {            -- untuned starting values
+				Enabled = false,
+				Placement = "Side", -- "Side" (stable bearing) | "Behind" (opposite the target's facing) | "Above"
+				Distance = 10,      -- studs from the target (for "Above": studs over it)
+				Height = 0,         -- extra studs up
+				Speed = 0,          -- studs/s; 0 = instant
+				PrePosition = true, -- follow a target that only has a respawn shield (never fires at it)
+			},
+			HvH = {                 -- untuned starting values
+				Enabled = false,
+				SwitchInterval = 0.04, -- seconds between equip attempts while HvH is on
+				Roam = true,
+				RoamSpeed = 260,    -- studs/s
+				RoamHover = 6,      -- studs above the ground / roof under the character
+				RoamRadius = 0,     -- 0 = derive the area from spawns, shops and players; else studs around where roaming started
+				RoamMargin = 150,   -- studs added around the derived area
+				PreEquip = true,
 			},
 		},
 	}
@@ -415,7 +468,7 @@ return function(ui, page, panelObj)
 		if not engagedAuto then
 			return
 		end
-		engagedAuto, link.autoOn = false, false
+		engagedAuto, link.autoOn, link.hvhActive = false, false, false
 		if reason then
 			warn("[Frost/Rage] Auto Use stopped: " .. reason)
 		end
@@ -428,6 +481,54 @@ return function(ui, page, panelObj)
 		engagedAuto, link.autoOn = true, true
 		print("[Frost/Rage] Auto Use engaged")
 	end
+
+	-- ---- small shared helpers ----
+	local function moveLocked()
+		return os.clock() < (link.moveLockUntil or 0)
+	end
+	local function toolLocked()
+		return os.clock() < (link.toolLockUntil or 0)
+	end
+	local function hvhOn()
+		return CONFIG.AutoUse.HvH.Enabled
+	end
+	local function tpOn()
+		return CONFIG.AutoUse.Teleport.Enabled or CONFIG.AutoUse.HvH.Enabled
+	end
+	local function switchInterval()
+		return hvhOn() and CONFIG.AutoUse.HvH.SwitchInterval or CONFIG.AutoUse.SwitchInterval
+	end
+
+	local function killHeight() -- workspace.FallenPartsDestroyHeight, with a safe fallback
+		local ok, value = pcall(function() return workspace.FallenPartsDestroyHeight end)
+		if ok and type(value) == "number" and value == value and value > -1e5 then
+			return value
+		end
+		return -500
+	end
+
+	local function placeRoot(root, cframe)
+		root.CFrame = cframe
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	-- distance between you and the target once the teleport has put you in place
+	local function teleportReach()
+		local cfg = CONFIG.AutoUse.Teleport
+		if cfg.Placement == "Above" then
+			return math.abs(cfg.Distance + cfg.Height)
+		end
+		return math.sqrt(cfg.Distance * cfg.Distance + cfg.Height * cfg.Height)
+	end
+
+	-- ---- weapon ladder ----
+	local ladder = {}
+	local function rebuildLadder() -- sorted once, and again whenever a range slider moves
+		ladder = table.clone(CONFIG.AutoUse.Weapons)
+		table.sort(ladder, function(a, b) return a.range < b.range end)
+	end
+	rebuildLadder()
 
 	local function maxWeaponRange()
 		local value = 0
@@ -461,20 +562,23 @@ return function(ui, page, panelObj)
 	-- Weapon ladder: smallest configured range that still covers the distance wins; the held gun gets Hysteresis
 	-- extra studs so a border distance does not flap. With SkipEmpty, an empty or reloading gun is skipped.
 	local function weaponFor(distance, heldName)
-		local list = table.clone(CONFIG.AutoUse.Weapons)
-		table.sort(list, function(a, b) return a.range < b.range end)
 		local bonus = CONFIG.AutoUse.Hysteresis
-		for _, weapon in ipairs(list) do
+		local skipEmpty = CONFIG.AutoUse.SkipEmpty
+		for _, weapon in ipairs(ladder) do
 			local reach = weapon.range + (weapon.name == heldName and bonus or 0)
-			if distance <= reach and (not CONFIG.AutoUse.SkipEmpty or toolUsable(findTool(weapon.name))) then
+			if distance <= reach and (not skipEmpty or toolUsable(findTool(weapon.name))) then
 				return weapon
 			end
 		end
 		return nil
 	end
 
-	-- Choose by the projected distance, but only if that gun already covers the current distance.
+	-- With Teleport the gun is chosen for the distance you will have after the teleport. Without it: choose by the
+	-- projected distance, but only if that gun already covers the current distance.
 	local function chooseWeapon(root, part, heldName)
+		if tpOn() then
+			return weaponFor(teleportReach(), heldName)
+		end
 		local offset = part.Position - root.Position
 		local current = offset.Magnitude
 		local velocityOf = link.velocityOf
@@ -502,7 +606,7 @@ return function(ui, page, panelObj)
 			return true
 		end
 		local now = os.clock()
-		if now - lastSwitch < CONFIG.AutoUse.SwitchInterval then
+		if now - lastSwitch < switchInterval() then
 			return false
 		end
 		local tool = findTool(weapon.name)
@@ -518,38 +622,352 @@ return function(ui, page, panelObj)
 		return false -- it is in the hand on a following frame; the loop below fires then
 	end
 
-	-- Runs continuously (not only while Auto Use is engaged) so it can pick engagement back up the moment all
-	-- three dependencies line up. While engaged: find the nearest alive marked target itself (link.pickMarked), pick
-	-- and equip the gun for that distance, then fire on Rapid Fire's own cooldown clock. It does not wait for
-	-- link.shot, because that is only written once a shot is already being handled.
-	local autoConn = RunService.Heartbeat:Connect(function()
-		if requestedAuto and not engagedAuto and dependenciesMet() then
-			engageAuto()
-		elseif engagedAuto and not dependenciesMet() then
-			disengageAuto("Silent Aim, Rapid Fire or Bullet Teleport was turned off")
+	-- ---- teleport follow ----
+	local follow = { who = nil, bearing = 0, flat = Vector3.new(0, 0, -1) }
+
+	local function desiredCFrame(root, part)
+		local cfg = CONFIG.AutoUse.Teleport
+		local target = part.Position
+		local position
+		if cfg.Placement == "Above" then
+			position = target + Vector3.new(0, cfg.Distance, 0)
+		elseif cfg.Placement == "Behind" then
+			local look = part.CFrame.LookVector
+			local flat = Vector3.new(look.X, 0, look.Z)
+			if flat.Magnitude < 0.05 then
+				flat = follow.flat
+			else
+				flat = flat.Unit
+				follow.flat = flat
+			end
+			position = target - flat * cfg.Distance
+		else -- "Side": keep one bearing per target, so a spinning or jittering target does not shake the character
+			if follow.who ~= part.Parent then
+				follow.who = part.Parent
+				local away = root.Position - target
+				follow.bearing = (away.X * away.X + away.Z * away.Z > 1) and math.atan2(away.Z, away.X) or 0
+			end
+			position = target + Vector3.new(math.cos(follow.bearing), 0, math.sin(follow.bearing)) * cfg.Distance
 		end
+		position += Vector3.new(0, cfg.Height, 0)
+		if cfg.Placement == "Above" or (position - target).Magnitude < 0.05 then
+			return CFrame.new(position)
+		end
+		return CFrame.lookAt(position, Vector3.new(target.X, position.Y, target.Z))
+	end
+
+	local function followPart(root, part, dt)
+		local goal = desiredCFrame(root, part)
+		if goal.Position.Y < killHeight() + 60 then
+			return -- the target is next to the void: do not follow it there
+		end
+		local speed = CONFIG.AutoUse.Teleport.Speed
+		local here = root.Position
+		local delta = goal.Position - here
+		local distance = delta.Magnitude
+		local step = speed * dt
+		if speed <= 0 or distance <= step or distance < 0.05 then
+			placeRoot(root, goal)
+		else
+			placeRoot(root, CFrame.new(here + delta.Unit * step) * goal.Rotation)
+		end
+	end
+
+	-- ---- roam: fast movement around the map while waiting for a marked player to respawn ----
+	local roamKit = (function()
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.IgnoreWater = true
+		pcall(function() params.RespectCanCollide = true end)
+		local rng = Random.new()
+		local R = { goal = nil, safe = nil, bounds = nil, boundsAt = 0, center = nil, ceiling = 0, started = false,
+			spawns = nil, scanning = false, filterAt = 0 }
+
+		local function refreshFilter(now)
+			if now - R.filterAt < 0.5 then
+				return
+			end
+			R.filterAt = now
+			local list = {}
+			for _, other in ipairs(Players:GetPlayers()) do
+				if other.Character then
+					list[#list + 1] = other.Character
+				end
+			end
+			local ignored = workspace:FindFirstChild("Ignored")
+			if ignored then
+				list[#list + 1] = ignored
+			end
+			local folder = workspace:FindFirstChild("Players")
+			if folder then
+				list[#list + 1] = folder
+			end
+			params.FilterDescendantsInstances = list
+		end
+
+		-- ground height under (x, z), or nil when nothing solid is there (void)
+		local function groundAt(x, z)
+			local floorY = killHeight() + 40
+			local top = R.ceiling
+			local hit = workspace:Raycast(Vector3.new(x, top, z), Vector3.new(0, floorY - top, 0), params)
+			if hit and hit.Position.Y > floorY then
+				return hit.Position.Y
+			end
+			return nil
+		end
+
+		local function scanSpawns() -- once, in slices, so a big map does not stall a frame
+			if R.spawns or R.scanning then
+				return
+			end
+			R.scanning = true
+			task.spawn(function()
+				local found, count = {}, 0
+				for _, inst in ipairs(workspace:GetDescendants()) do
+					count += 1
+					if count % 4000 == 0 then
+						task.wait()
+					end
+					if inst:IsA("SpawnLocation") then
+						found[#found + 1] = inst.Position
+					end
+				end
+				R.spawns = found
+				R.scanning = false
+			end)
+		end
+
+		local function computeBounds(root)
+			local cfg = CONFIG.AutoUse.HvH
+			local center = R.center or root.Position
+			if cfg.RoamRadius > 0 then
+				local r = cfg.RoamRadius
+				return center.X - r, center.X + r, center.Z - r, center.Z + r
+			end
+			local points = { root.Position }
+			for _, point in ipairs(R.spawns or {}) do
+				points[#points + 1] = point
+			end
+			local ignored = workspace:FindFirstChild("Ignored")
+			local shop = ignored and ignored:FindFirstChild("Shop")
+			if shop then
+				for _, model in ipairs(shop:GetChildren()) do
+					local head = model:IsA("Model") and model:FindFirstChild("Head")
+					if head and head:IsA("BasePart") then
+						points[#points + 1] = head.Position
+					end
+				end
+			end
+			for _, other in ipairs(Players:GetPlayers()) do
+				local otherRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+				if otherRoot then
+					points[#points + 1] = otherRoot.Position
+				end
+			end
+			local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
+			for _, point in ipairs(points) do
+				minX, maxX = math.min(minX, point.X), math.max(maxX, point.X)
+				minZ, maxZ = math.min(minZ, point.Z), math.max(maxZ, point.Z)
+			end
+			minX, maxX = minX - cfg.RoamMargin, maxX + cfg.RoamMargin
+			minZ, maxZ = minZ - cfg.RoamMargin, maxZ + cfg.RoamMargin
+			if maxX - minX < 200 then
+				local middle = (minX + maxX) / 2
+				minX, maxX = middle - 300, middle + 300
+			end
+			if maxZ - minZ < 200 then
+				local middle = (minZ + maxZ) / 2
+				minZ, maxZ = middle - 300, middle + 300
+			end
+			return minX, maxX, minZ, maxZ
+		end
+
+		local function pickGoal(root)
+			local cfg = CONFIG.AutoUse.HvH
+			local minX, maxX, minZ, maxZ = table.unpack(R.bounds)
+			local here = root.Position
+			for _ = 1, 16 do
+				local x, z = rng:NextNumber(minX, maxX), rng:NextNumber(minZ, maxZ)
+				if (Vector2.new(x, z) - Vector2.new(here.X, here.Z)).Magnitude > 60 then
+					local y = groundAt(x, z)
+					if y then
+						return Vector3.new(x, y + cfg.RoamHover, z)
+					end
+				end
+			end
+			return nil
+		end
+
+		function R.reset()
+			R.goal, R.started = nil, false
+		end
+
+		function R.step(root, dt)
+			local cfg = CONFIG.AutoUse.HvH
+			local now = os.clock()
+			dt = math.min(dt, 0.1)
+			refreshFilter(now)
+			scanSpawns()
+			if not R.started then
+				R.started, R.center, R.ceiling, R.goal = true, root.Position, root.Position.Y + 250, nil
+				R.bounds = nil
+			end
+			if not R.bounds or now - R.boundsAt > 5 then
+				R.bounds = { computeBounds(root) }
+				R.boundsAt = now
+			end
+			local here = root.Position
+			if not groundAt(here.X, here.Z) then -- standing over the void: go back to the last spot that had ground
+				if R.safe then
+					placeRoot(root, CFrame.new(R.safe))
+				end
+				R.goal = nil
+				return
+			end
+			if not R.goal then
+				R.goal = pickGoal(root)
+				if not R.goal then
+					return
+				end
+			end
+			local toGoal = Vector3.new(R.goal.X - here.X, 0, R.goal.Z - here.Z)
+			local distance = toGoal.Magnitude
+			if distance < 6 then
+				R.goal = nil
+				return
+			end
+			local direction = toGoal.Unit
+			local stepLength = math.min(cfg.RoamSpeed * dt, distance)
+			local nextX, nextZ = here.X + direction.X * stepLength, here.Z + direction.Z * stepLength
+			local y = groundAt(nextX, nextZ)
+			if not y then -- void ahead: never enter it, choose another goal
+				R.goal = nil
+				return
+			end
+			local position = Vector3.new(nextX, y + cfg.RoamHover, nextZ)
+			R.safe = position
+			placeRoot(root, CFrame.lookAt(position, position + direction))
+		end
+		return R
+	end)()
+
+	-- ---- per-frame brain ----
+	-- auto.mode: "off" | "dead" | "none" | "target" | "shielded" | "waiting"
+	local auto = { mode = "off", part = nil, loose = nil, weapon = nil, restWeapon = nil, lastTick = nil }
+
+	-- Heavy part, once per Heartbeat: who is the target and which gun fits.
+	local function acquire()
+		link.hvhActive = engagedAuto and tpOn()
+		auto.part, auto.loose, auto.weapon, auto.restWeapon = nil, nil, nil, nil
 		if not engagedAuto then
+			auto.mode = "off"
 			return
 		end
 		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 		local root = character and character:FindFirstChild("HumanoidRootPart")
-		local pickMarked = link.pickMarked
-		if not root or type(pickMarked) ~= "function" then
+		if not (humanoid and root) or humanoid.Health <= 0 then
+			auto.mode = "dead"
 			return
 		end
-		local part = pickMarked(root.Position, maxWeaponRange())
-		if not part then
+		local pickMarked = link.pickMarked
+		if type(pickMarked) ~= "function" then
+			auto.mode = "none"
+			return
+		end
+		local held = character:FindFirstChildOfClass("Tool")
+		local heldName = held and held.Name
+		local tp = tpOn()
+		local part = pickMarked(root.Position, tp and math.huge or maxWeaponRange())
+		if part then
+			auto.part, auto.mode = part, "target"
+			if CONFIG.AutoUse.SwitchWeapons then
+				auto.weapon = chooseWeapon(root, part, heldName)
+			end
+			return
+		end
+		if tp and CONFIG.AutoUse.Teleport.PrePosition then
+			local loose = pickMarked(root.Position, math.huge, true)
+			if loose then
+				auto.loose, auto.mode = loose, "shielded"
+				if CONFIG.AutoUse.SwitchWeapons then
+					auto.restWeapon = weaponFor(teleportReach(), heldName)
+				end
+				return
+			end
+		end
+		if #currentTargets() > 0 then
+			auto.mode = "waiting"
+			if tp and CONFIG.AutoUse.SwitchWeapons then
+				auto.restWeapon = weaponFor(teleportReach(), heldName)
+			end
+		else
+			auto.mode = "none"
+		end
+	end
+
+	-- Cheap part, runs on RenderStepped, Stepped and Heartbeat: move, equip, fire. Uses its own clock for dt.
+	local function actFast()
+		if not engagedAuto then
+			return
+		end
+		local now = os.clock()
+		local dt = math.min(now - (auto.lastTick or now), 0.1)
+		auto.lastTick = now
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not (humanoid and root) or humanoid.Health <= 0 then
+			return
+		end
+		local mode = auto.mode
+		local movable = not moveLocked()
+		local tp = tpOn()
+
+		if tp and movable then
+			if mode == "target" then
+				local part = auto.part
+				if part and part.Parent then
+					followPart(root, part, dt)
+				end
+			elseif mode == "shielded" then
+				local part = auto.loose
+				if part and part.Parent then
+					followPart(root, part, dt)
+				end
+			end
+		end
+		if mode == "waiting" and hvhOn() and CONFIG.AutoUse.HvH.Roam and movable then
+			roamKit.step(root, dt)
+		else
+			roamKit.reset()
+		end
+
+		if (mode == "waiting" or mode == "shielded") and hvhOn() and CONFIG.AutoUse.HvH.PreEquip
+			and CONFIG.AutoUse.SwitchWeapons and auto.restWeapon and not toolLocked()
+		then
+			ensureEquipped(auto.restWeapon)
+		end
+
+		if mode ~= "target" or not movable or toolLocked() then
 			return
 		end
 		local tool
 		if CONFIG.AutoUse.SwitchWeapons then
-			local held = character:FindFirstChildOfClass("Tool")
-			local weapon = chooseWeapon(root, part, held and held.Name)
+			local weapon = auto.weapon
 			if not weapon or not ensureEquipped(weapon) then
 				return
 			end
 			tool = equippedGun()
 			if not tool or tool.Name ~= weapon.name then
+				return
+			end
+			local part = auto.part
+			if not (part and part.Parent) then
+				return
+			end
+			-- never spend ammo while out of reach of the chosen gun (glide still travelling, shop trip just ended, ...)
+			if (part.Position - root.Position).Magnitude > weapon.range + CONFIG.AutoUse.Hysteresis + 2 then
 				return
 			end
 		else
@@ -562,22 +980,50 @@ return function(ui, page, panelObj)
 		if not base or tool.Ammo.Value <= 0 or tool:GetAttribute("Reloading") == true then
 			return
 		end
-		local now = os.clock()
 		if now - lastActivate >= effectiveCooldown(base) then
 			lastActivate = now
 			tool:Activate()
 		end
-	end)
+	end
+
+	local autoWarned = false
+	local function guarded(fn)
+		return function()
+			local ok, err = pcall(fn)
+			if not ok and not autoWarned then
+				autoWarned = true
+				warn("[Frost/Rage] Auto Use error (shown once): " .. tostring(err))
+			end
+		end
+	end
+
+	-- Runs continuously (not only while Auto Use is engaged) so it can pick engagement back up the moment all
+	-- three dependencies line up.
+	local autoConns = {
+		RunService.Heartbeat:Connect(guarded(function()
+			if requestedAuto and not engagedAuto and dependenciesMet() then
+				engageAuto()
+			elseif engagedAuto and not dependenciesMet() then
+				disengageAuto("Silent Aim, Rapid Fire or Bullet Teleport was turned off")
+			end
+			acquire()
+			actFast()
+		end)),
+		RunService.Stepped:Connect(guarded(actFast)),
+		RunService.RenderStepped:Connect(guarded(actFast)),
+	}
 
 	link.stopGun = function()
 		uninstallRapid()
 		setTeleport(false)
 		requestedAuto = false
 		disengageAuto()
-		if autoConn then
-			autoConn:Disconnect()
-			autoConn = nil
+		for _, connection in ipairs(autoConns) do
+			connection:Disconnect()
 		end
+		table.clear(autoConns)
+		roamKit.reset()
+		link.hvhActive = false
 	end
 
 	-- ====== controls ======
@@ -723,6 +1169,64 @@ return function(ui, page, panelObj)
 	for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
 		ui.slider(panel, weapon.name .. " Range", 10, 500, weapon.range, function(v)
 			weapon.range = v
+			rebuildLadder()
 		end)
 	end
+
+	-- Teleport: put the character next to the Auto Use target every tick.
+	ui.checkbox(panel, "Auto Use Teleport", CONFIG.AutoUse.Teleport.Enabled, function(on)
+		CONFIG.AutoUse.Teleport.Enabled = on
+	end)
+	local PLACEMENTS = { ["Side (stable)"] = "Side", ["Behind"] = "Behind", ["Above"] = "Above" }
+	ui.dropdown(panel, "Teleport Placement", { "Side (stable)", "Behind", "Above" }, "Side (stable)", function(v)
+		CONFIG.AutoUse.Teleport.Placement = PLACEMENTS[v] or "Side"
+	end)
+	ui.slider(panel, "Auto Use TP Distance", 2, 40, CONFIG.AutoUse.Teleport.Distance, function(v)
+		CONFIG.AutoUse.Teleport.Distance = v
+	end)
+	ui.slider(panel, "Auto Use TP Height", -10, 20, CONFIG.AutoUse.Teleport.Height, function(v)
+		CONFIG.AutoUse.Teleport.Height = v
+	end)
+	ui.slider(panel, "Auto Use TP Speed (0 = instant)", 0, 3000, CONFIG.AutoUse.Teleport.Speed, function(v)
+		CONFIG.AutoUse.Teleport.Speed = v
+	end)
+	ui.checkbox(panel, "Pre-Position On Respawn Shield", CONFIG.AutoUse.Teleport.PrePosition, function(on)
+		CONFIG.AutoUse.Teleport.PrePosition = on
+	end)
+
+	-- HvH: teleport at any distance, faster weapon switches, roam while the targets are down.
+	ui.checkbox(panel, "HvH Mode", CONFIG.AutoUse.HvH.Enabled, function(on)
+		CONFIG.AutoUse.HvH.Enabled = on
+	end)
+	ui.checkbox(panel, "HvH Roam While Waiting", CONFIG.AutoUse.HvH.Roam, function(on)
+		CONFIG.AutoUse.HvH.Roam = on
+	end)
+	ui.slider(panel, "HvH Roam Speed", 50, 1500, CONFIG.AutoUse.HvH.RoamSpeed, function(v)
+		CONFIG.AutoUse.HvH.RoamSpeed = v
+	end)
+	ui.slider(panel, "HvH Roam Hover", 2, 40, CONFIG.AutoUse.HvH.RoamHover, function(v)
+		CONFIG.AutoUse.HvH.RoamHover = v
+	end)
+	ui.slider(panel, "HvH Roam Radius (0 = auto)", 0, 3000, CONFIG.AutoUse.HvH.RoamRadius, function(v)
+		CONFIG.AutoUse.HvH.RoamRadius = v
+	end)
+	ui.slider(panel, "HvH Weapon Switch (ms)", 10, 300, math.floor(CONFIG.AutoUse.HvH.SwitchInterval * 1000 + 0.5), function(v)
+		CONFIG.AutoUse.HvH.SwitchInterval = v / 1000
+	end)
+	ui.checkbox(panel, "HvH Pre-Equip While Waiting", CONFIG.AutoUse.HvH.PreEquip, function(on)
+		CONFIG.AutoUse.HvH.PreEquip = on
+	end)
+
+	-- Several marked players: which one first. Carried out by rage1.lua's pickMarked through link.select.
+	ui.dropdown(panel, "Multi-Target Select", { "Nearest", "Lowest Health", "Stick Until Dead", "Rotate" }, "Nearest",
+		function(v)
+			if type(link.select) == "table" then
+				link.select.Mode = v
+			end
+		end)
+	ui.slider(panel, "Rotate Interval (ms)", 500, 10000, 2500, function(v)
+		if type(link.select) == "table" then
+			link.select.RotateInterval = v / 1000
+		end
+	end)
 end
