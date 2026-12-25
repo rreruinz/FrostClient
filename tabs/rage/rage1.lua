@@ -823,15 +823,30 @@ return function(ui, page, panelObj)
 	-- ====== controls ======
 	local panel = ui.panel(page, 1, "Silent Aim")
 
-	ui.checkbox(panel, "Silent Aim", false, function(on)
-		if on then install() else uninstall() end
-	end, { key = Enum.KeyCode.V, mode = "Toggle", onHold = function() end })
+	-- A module runs only while its checkmark is on AND its key has switched it active.
+	-- The key never touches the checkmark: it is ignored while the checkmark is off, and unticking resets it.
+	local function gatedModule(target, name, key, apply)
+		local armed, keyOn = false, false
+		ui.checkbox(target, name, false, function(on)
+			armed = on
+			if not on then keyOn = false end
+			apply(armed and keyOn)
+		end, { key = key, press = function()
+			if not armed then return end
+			keyOn = not keyOn
+			print(("[Frost/Rage] %s key %s"):format(name, keyOn and "on" or "off"))
+			apply(armed and keyOn)
+		end })
+	end
+
+	gatedModule(panel, "Silent Aim", Enum.KeyCode.V, function(active)
+		if active then install() else uninstall() end
+	end)
 
 	ui.dropdown(panel, "Target Part", { "HumanoidRootPart", "Head", "UpperTorso", "LowerTorso" }, CONFIG.TargetPart,
 		function(v) CONFIG.TargetPart = v end)
 	ui.checkbox(panel, "Wall Check", CONFIG.WallCheck, function(on) CONFIG.WallCheck = on end)
-	ui.checkbox(panel, "Friends Mode", CONFIG.FriendsMode, function(on) CONFIG.FriendsMode = on end,
-		{ key = Enum.KeyCode.Z, mode = "Toggle", onHold = function() end })
+	ui.checkbox(panel, "Friends Mode", CONFIG.FriendsMode, function(on) CONFIG.FriendsMode = on end)
 	ui.checkbox(panel, "Ignore Ragdolled", CONFIG.IgnoreRagdolled, function(on) CONFIG.IgnoreRagdolled = on end)
 	ui.slider(panel, "Max Distance (0 = gun range)", 0, 5000, 0, function(v)
 		CONFIG.MaxDistance = v > 0 and v or nil
