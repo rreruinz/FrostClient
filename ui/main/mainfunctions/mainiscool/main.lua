@@ -1041,6 +1041,7 @@ local menuShown, listShown = true, false -- which windows the top bar has open
 -- part of binds is ever iterated, so the extra fields are harmless. The watermark does the same
 -- (binds.watermark, binds.watermarkAlways).
 binds.keysShown = true
+binds.modDetectOn = true -- Settings > Mod Detection (the module lives in binds.modDetect once loaded)
 local refreshUI -- shows / hides everything to match the flags above
 
 function arrange(smooth)
@@ -1075,6 +1076,7 @@ table.insert(switchOffs, function() -- Unload UI
     if playerList then playerList:Unload() end
     if binds.watermark then binds.watermark:Unload() end
     if topBar then topBar:Unload() end
+    if binds.modDetect then binds.modDetect:Unload() end
     if notice then notice:Unload() end
     if binds.keyPanel then binds.keyPanel:Unload() end
 end)
@@ -1122,6 +1124,12 @@ task.spawn(function()
     refreshUI()
     notice = loadModule(NOTIFY, "notfication.lua", { Theme = Theme, Gui = gui })
     if notice and gui.Parent then refreshUI() end
+    if not gui.Parent then return end
+    binds.modDetect = loadModule("https://raw.githubusercontent.com/rreruinz/FrostClient/main/ui/main/mainfunctions/moddetection.lua",
+        "moddetection.lua", { Theme = Theme, Gui = gui, Enabled = binds.modDetectOn,
+            Notify = function(title, message, seconds)
+                if notice then notice:Notify(title, message, seconds) end
+            end })
 end)
 
 -- ====== SETTINGS TAB ======
@@ -1137,6 +1145,11 @@ do
         end,
     })
     checkbox(hud, "Animations", true, function(on) animations = on end)
+    checkbox(hud, "Mod Detection", true, function(on)
+        binds.modDetectOn = on
+        if binds.modDetect then binds.modDetect:SetEnabled(on) end
+    end)
+    checkbox(hud, "Click Sounds", true, function(on) clickSound.Volume = on and 0.5 or 0 end)
     checkbox(hud, "Watermark Always On", false, function(on) binds.watermarkAlways = on end)
     dropdown(hud, "Animation Style", { "Slide", "Fade", "Pop" }, "Slide", function(v) animStyle = v end)
     slider(hud, "Animation Speed", 25, 200, 100, function(v) animSpeed = v / 100 end)
