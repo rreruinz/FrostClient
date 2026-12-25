@@ -1,82 +1,54 @@
 --[[
     Frost Client - Rage tab, RIGHT panel (tabs/rage/rage2.lua)
     Gun mods: Rapid Fire (cooldown upvalue patch + hold-to-fire), Bullet Teleport (FireServer origin rewrite),
-    and Auto Use (auto-fires at marked targets without you having to aim), now with Teleport and HvH mode.
+    and Auto Use (auto-fires at marked targets without you having to aim) with Teleport, HvH mode and Void Spam.
+    Controls are rows with a gear: the gear opens a pop-out card with that feature's options (same system as combat1.lua).
 
-    Cross-file contract on getgenv().FrostRage (shared with rage1.lua's Silent Aim and medic):
-      link.shot         - { part, time, position }; written by rage1.lua's GetAim wrapper, read here by rewriteShot
-                           for Bullet Teleport. position is the predicted aim point.
-      link.aimOn        - read here: true while rage1.lua's Silent Aim is installed. One of Auto Use's three
-                           "must be on" dependencies.
-      link.autoOn       - set here: true only while Auto Use is actually engaged (requested AND Silent Aim,
-                           Rapid Fire and Bullet Teleport are all currently on). rage1.lua reads this to decide
-                           whether to override its FOV-based target pick with Auto Use's marked-target list.
-      link.hvhActive    - set here: true while Auto Use is engaged with Teleport or HvH on, i.e. this file is
-                           moving the character. rage1.lua's shop trips read it (no walking back home then).
-      link.getTargets() - set here: returns an array of Player instances currently marked as Auto Use targets,
-                           from either the Player List's "Target" status (env.FROST_PLAYER_STATUS, written by
-                           ui/players/playerlist.lua) or a manual username list typed into this panel.
-      link.pickMarked(origin, range, ignoreShield) - read here (set by rage1.lua): the marked target part picked by
-                           link.select.Mode. ignoreShield = true also returns targets that only have a respawn shield.
-      link.select       - read here (set by rage1.lua): { Mode, RotateInterval }; the Multi-Target controls write to it.
-      link.moveLockUntil - read here (set by rage1.lua during a shop trip): while os.clock() is below it this file
-                           does not write the character's CFrame and does not fire.
-      link.toolLockUntil - read here (set by rage1.lua during a stim use): while active this file neither equips
-                           nor fires guns.
-      link.velocityOf(part) - read here (set by rage1.lua): smoothed target velocity, used to project the target
-                           distance for weapon choice. Missing = treated as zero velocity.
+    Cross-file contract on getgenv().FrostRage (unchanged, shared with rage1.lua's Silent Aim and medic):
+      link.shot / link.aimOn / link.pickMarked / link.select / link.velocityOf - set by rage1.lua, read here.
+      link.autoOn       - set here: true only while Auto Use is engaged (requested AND Silent Aim, Rapid Fire and
+                           Bullet Teleport are all on). rage1.lua reads it to prefer the marked-target pick.
+      link.hvhActive    - set here: true while Auto Use is engaged with Teleport or HvH on (this file moves the character).
+      link.getTargets() - set here: array of Player instances marked as Auto Use targets (Player List "Target" status from
+                           env.FROST_PLAYER_STATUS, or a manual username list).
+      link.moveLockUntil - set by rage1.lua during a shop trip: while os.clock() is below it this file does not write
+                           the character's CFrame and does not fire.
+      link.toolLockUntil - set by rage1.lua during a stim use: while active this file neither equips nor fires.
 
-    Auto Use's gating: engaging is NOT tied to the Auto Use checkbox alone (ui.checkbox gives tab scripts no way
-    to un-tick a checkbox from the outside), so the checkbox only records what the user wants ("requested"). A
-    Heartbeat monitor engages the real effect only once all three dependencies are true, whatever bind mode
-    (Hold / Toggle / Always) armed each of them, and disengages the instant any one of them turns off again.
-    While engaged it shares Rapid Fire's own cooldown clock (lastActivate) so holding the mouse yourself and
-    Auto Use firing never double the effective fire rate.
+    Auto Use gating: the checkbox only records what the user wants ("requested"). A Heartbeat monitor engages the real
+    effect once Silent Aim, Rapid Fire and Bullet Teleport are all on (any bind mode) and disengages the instant one drops.
+    While engaged it shares Rapid Fire's cooldown clock (lastActivate) so holding the mouse and Auto Use never double the rate.
 
-    Speed: the work is split in two. acquire() (target pick, weapon choice, mode) runs once per Heartbeat. actFast()
-    (teleport follow, roam step, equip, fire) runs on RenderStepped, Stepped AND Heartbeat, so the first shot after the
-    cooldown ends, or after a target appears, waits at most a third of a frame. It measures its own elapsed time, so
-    movement speed does not depend on how many times per frame it runs. The weapon ladder is sorted once, not per frame.
-    The game's own per-shot cooldown (client patch from Rapid Fire plus whatever the server enforces) still limits the
-    fire rate; that part cannot be sped up from here.
+    Speed: acquire() (target pick, weapon choice, mode) runs once per Heartbeat. actFast() (teleport follow, roam, equip,
+    fire) runs on RenderStepped, Stepped AND Heartbeat. The game's own per-shot cooldown still limits the fire rate.
 
-    Teleport (checkbox "Auto Use Teleport"): while Auto Use has a target, the character is placed next to it every tick
-    (Placement / Distance / Height / Speed, 0 speed = instant) and the weapon is chosen for that close distance.
-    HvH mode (checkbox "HvH Mode") turns Teleport on and in addition:
-      - picks the marked target at ANY distance (no gun range limit), because it teleports there;
-      - uses the short HvH weapon switch interval;
-      - "Pre-Position": a marked player that is alive but under a respawn shield is followed without ever being shot,
-        so the first shot lands the instant the shield drops;
-      - "Roam": when marked players are in the server but none can be targeted (dead / knocked out / respawning), the
-        character moves around the whole map at RoamSpeed, hovering RoamHover studs over the ground. Every step is
-        ray-checked against the ground, a point with no ground below (void) is never entered, and the last safe
-        position is the fallback. The map area is taken from SpawnLocations, shop items, players and your own position
-        (or a fixed RoamRadius around where roaming started);
-      - "Pre-Equip": the close-range weapon is held while waiting.
-    Multi-Target Select (Nearest / Lowest Health / Stick Until Dead / Rotate) is carried out by rage1.lua's pickMarked.
+    Teleport: while Auto Use has a target the character is placed next to it every tick (Placement / Distance / Height /
+    Speed, 0 = instant). HvH mode turns Teleport on and also: picks the marked target at ANY distance, uses the short
+    weapon switch interval, Pre-Position (follows a respawn-shielded target without shooting), Roam (moves around the map
+    while marked players are down, ground-ray checked, never into the void) and Pre-Equip.
 
-    Auto Use weapon ladder (tools in the Backpack, names include the brackets): the nearest alive marked target
-    decides which gun is out. The smallest range that still covers the distance wins:
-      distance <= 65  -> [TacticalShotgun]      distance <= 95 -> [Double-Barrel SG]      distance <= 250 -> [Revolver]
-    Beyond the largest range nothing is equipped or fired (unless Teleport / HvH brings you into range). A target that
-    dies drops out of the pick, so the next live marked player (or none) decides. Equipping uses Humanoid:EquipTool, at
-    most once per SwitchInterval. The ranges are the user's numbers and are sliders below; the guns' own Range values
-    were not measured here.
+    Void Spam (HvH only; selection in the "Void Spam" gear): Off | Spam | Hold.
+      Spam - the character alternates, frame by frame, between a spot in the void and the real teleport spot. Void frames
+             and home frames per cycle are sliders. Frames are counted on Heartbeat, so the three per-frame callers agree.
+      Hold - the character stays in the void while Auto Use is engaged; shots still go out through Bullet Teleport.
+      Void spot: "Below Map" = under the target's X/Z at (FallenPartsDestroyHeight + Depth); "Far Out" = the same height,
+      pushed Far studs along +X. The height is never closer than 25 studs to FallenPartsDestroyHeight. On disengage, on
+      stop, or whenever Auto Use is not following a target, a character found below the void band is put back on the last
+      position that was above it.
+      NOT measured: whether the server or an anti-cheat reacts to this, whether hits register while you are in the void,
+      whether replication samples the void frames or the home frames, and the map's real kill height. All values untuned.
 
-    Predictive weapon choice (without Teleport): the gun is picked for the distance after a Lookahead window (target
-    velocity minus your own velocity), but only if that gun already covers the CURRENT distance, so a closing target
-    switches down as it enters range and a retreating target pre-switches up without ever leaving a gap where nothing
-    can hit. The held gun keeps Hysteresis extra studs of reach so a target hovering on a border does not flap the guns.
-    With SkipEmpty, guns with no ammo or mid-reload are skipped for the next gun that covers the distance. Not
-    measured: whether swapping away from a reloading gun cancels the reload in this game (hence the checkbox).
+    Weapon ladder (tools in the Backpack, names include the brackets): the smallest range that still covers the distance wins:
+      distance <= 65 -> [TacticalShotgun]   <= 95 -> [Double-Barrel SG]   <= 250 -> [Revolver]
+    Predictive choice (without Teleport): the gun is picked for the distance after Lookahead, only if it already covers the
+    CURRENT distance; the held gun keeps Hysteresis extra studs. SkipEmpty skips guns with no ammo or mid-reload.
 
     Game-specific names carried over from the supplied script (not re-measured here):
       GunHandler.GetCanShoot; tool children ShootingCooldown / Ammo; tool attributes "Cooldown" / "Reloading";
       the Activated handler's script source contains "GunClient";
       ReplicatedStorage.MainRemotes.MainRemoteEvent:FireServer("ShootGun", _, origin, list, hitPos, hitInstance)
-    Not measured: whether the server or an anti-cheat reacts to the teleports (misc2.lua loads spoofers/disabler.lua,
-    which is not part of this rebuild), the map's size and shape (roam bounds are derived at runtime), and whether the
-    map's ground parts are what the ground ray hits (decorative parts with CanCollide off are ignored).
+    Not measured: anti-cheat reaction to teleports (misc2.lua loads spoofers/disabler.lua, not part of this rebuild), the
+    map's size and shape (roam bounds are derived at runtime), the guns' own Range values.
 ]]
 return function(ui, page, panelObj)
 	local Players = game:GetService("Players")
@@ -94,52 +66,44 @@ return function(ui, page, panelObj)
 		pcall(link.stopGun)
 	end
 	env.FrostRageRewrite = nil
-	link.autoOn = false -- Auto Use dependency flag read by rage1.lua; set true/false below as Auto Use (dis)engages
+	link.autoOn = false
 	link.hvhActive = false
 
 	local player = Players.LocalPlayer
 
 	local CONFIG = {
 		RapidFire = {
-			RateMultiplier = 2,             -- 2 = twice the gun's own fire rate
-			MinInterval = 0.04,             -- seconds; effective cooldown never goes below this
-			HoldToFire = false,
-			IgnoreCooldownAttribute = false, -- CanShoot refuses while the tool has a "Cooldown" attribute; clear it locally
+			RateMultiplier = 2, MinInterval = 0.04, HoldToFire = false, IgnoreCooldownAttribute = false,
 		},
-		BulletTeleport = {
-			Distance = 3,                   -- studs in front of the target where the reported muzzle origin is placed
-			Debug = false,                  -- print where each shot was moved and whether the target lost health
-		},
+		BulletTeleport = { Distance = 3, Debug = false },
 		AutoUse = {
-			UseMarkedStatus = true, -- true = pull targets from the Player List's "Target" status; false = manual usernames below
-			ManualNames = {},       -- set [lowercased username] = true, filled from the textbox below
-			SwitchWeapons = true,   -- false = fire whatever gun is already equipped, no range ladder
-			SwitchInterval = 0.15,  -- seconds between equip attempts, so a target on a border can't flap guns
-			Lookahead = 0.3,        -- seconds ahead the gun choice looks (roughly the equip delay)
-			Hysteresis = 5,         -- studs of extra reach the held gun keeps, so border distances don't flap
-			SkipEmpty = true,       -- skip guns with no ammo or mid-reload and fall to the next one that covers the distance
-			Weapons = {             -- tool names include the brackets; ranges in studs, smallest covering range wins
+			UseMarkedStatus = true,
+			ManualNames = {},       -- set [lowercased username] = true, filled from the textbox
+			SwitchWeapons = true,
+			SwitchInterval = 0.15,
+			Lookahead = 0.3,
+			Hysteresis = 5,
+			SkipEmpty = true,
+			Weapons = {
 				{ name = "[TacticalShotgun]", range = 65 },
 				{ name = "[Double-Barrel SG]", range = 95 },
 				{ name = "[Revolver]", range = 250 },
 			},
 			Teleport = {            -- untuned starting values
-				Enabled = false,
-				Placement = "Side", -- "Side" (stable bearing) | "Behind" (opposite the target's facing) | "Above"
-				Distance = 10,      -- studs from the target (for "Above": studs over it)
-				Height = 0,         -- extra studs up
-				Speed = 0,          -- studs/s; 0 = instant
-				PrePosition = true, -- follow a target that only has a respawn shield (never fires at it)
+				Enabled = false, Placement = "Side", Distance = 10, Height = 0, Speed = 0, PrePosition = true,
 			},
 			HvH = {                 -- untuned starting values
-				Enabled = false,
-				SwitchInterval = 0.04, -- seconds between equip attempts while HvH is on
-				Roam = true,
-				RoamSpeed = 260,    -- studs/s
-				RoamHover = 6,      -- studs above the ground / roof under the character
-				RoamRadius = 0,     -- 0 = derive the area from spawns, shops and players; else studs around where roaming started
-				RoamMargin = 150,   -- studs added around the derived area
-				PreEquip = true,
+				Enabled = false, SwitchInterval = 0.04, Roam = true, RoamSpeed = 260, RoamHover = 6, RoamRadius = 0,
+				RoamMargin = 150, PreEquip = true,
+				Void = {
+					Mode = "Off",       -- "Off" | "Spam" | "Hold"
+					Place = "Below Map",-- "Below Map" | "Far Out"
+					Depth = 100,        -- studs above FallenPartsDestroyHeight (never closer than 25)
+					Far = 3000,         -- studs along +X for "Far Out"
+					VoidFrames = 1,     -- Spam: frames spent in the void per cycle
+					HomeFrames = 1,     -- Spam: frames spent at the real spot per cycle
+					FireInVoid = true,  -- false = only fire on home frames
+				},
 			},
 		},
 	}
@@ -153,7 +117,7 @@ return function(ui, page, panelObj)
 	local GunHandler, originalCanShoot
 	local patched = {} -- [handler function] = { tool, index, base }
 	local scannedTools = setmetatable({}, { __mode = "k" })
-	local holding, lastActivate = false, 0 -- lastActivate is shared with Auto Use below so the two can't double-fire
+	local holding, lastActivate = false, 0 -- lastActivate is shared with Auto Use so the two can't double-fire
 
 	-- ====== Rapid Fire ======
 	local function equippedGun()
@@ -433,8 +397,6 @@ return function(ui, page, panelObj)
 	end
 
 	-- ====== Auto Use ======
-	-- Target list: either the Player List's "Target" status (env.FROST_PLAYER_STATUS, shared with
-	-- ui/players/playerlist.lua) or a manual, comma-separated username list typed below.
 	local function currentTargets()
 		local list = {}
 		if CONFIG.AutoUse.UseMarkedStatus then
@@ -457,18 +419,21 @@ return function(ui, page, panelObj)
 	end
 	link.getTargets = currentTargets
 
-	-- Must be true at the same moment, whatever bind mode (Hold / Toggle / Always) armed each one.
 	local function dependenciesMet()
 		return link.aimOn == true and rapid ~= nil and env.FrostRageRewrite == rewriteShot
 	end
 
 	local requestedAuto, engagedAuto = false, false
+	local rescueFromVoid -- defined with the void helpers below
 
 	local function disengageAuto(reason)
 		if not engagedAuto then
 			return
 		end
 		engagedAuto, link.autoOn, link.hvhActive = false, false, false
+		if rescueFromVoid then
+			rescueFromVoid()
+		end
 		if reason then
 			warn("[Frost/Rage] Auto Use stopped: " .. reason)
 		end
@@ -513,6 +478,48 @@ return function(ui, page, panelObj)
 		root.AssemblyAngularVelocity = Vector3.zero
 	end
 
+	-- ---- void spam ----
+	local frameNo = 0       -- advanced once per Heartbeat in acquire(), so all three per-frame callers see the same frame
+	local lastSafe = nil    -- last CFrame that was above the void band
+
+	local function voidCfg()
+		return CONFIG.AutoUse.HvH.Void
+	end
+	local function voidActive() -- Void Spam only exists inside HvH mode
+		return hvhOn() and voidCfg().Mode ~= "Off"
+	end
+	local function voidY()
+		local kill = killHeight()
+		return math.max(kill + voidCfg().Depth, kill + 25)
+	end
+	local function voidBandTop()
+		return voidY() + 15
+	end
+	local function inVoidPhase()
+		if not voidActive() then
+			return false
+		end
+		local cfg = voidCfg()
+		if cfg.Mode == "Hold" then
+			return true
+		end
+		local voidFrames, homeFrames = math.max(cfg.VoidFrames, 1), math.max(cfg.HomeFrames, 1)
+		return frameNo % (voidFrames + homeFrames) < voidFrames
+	end
+	local function voidPosition(from)
+		local cfg = voidCfg()
+		local x = from.X + (cfg.Place == "Far Out" and cfg.Far or 0)
+		return Vector3.new(x, voidY(), from.Z)
+	end
+
+	rescueFromVoid = function()
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if root and lastSafe and root.Position.Y <= voidBandTop() then
+			placeRoot(root, lastSafe)
+		end
+	end
+
 	-- distance between you and the target once the teleport has put you in place
 	local function teleportReach()
 		local cfg = CONFIG.AutoUse.Teleport
@@ -524,7 +531,7 @@ return function(ui, page, panelObj)
 
 	-- ---- weapon ladder ----
 	local ladder = {}
-	local function rebuildLadder() -- sorted once, and again whenever a range slider moves
+	local function rebuildLadder()
 		ladder = table.clone(CONFIG.AutoUse.Weapons)
 		table.sort(ladder, function(a, b) return a.range < b.range end)
 	end
@@ -559,8 +566,6 @@ return function(ui, page, panelObj)
 		return ammo ~= nil and ammo.Value > 0 and tool:GetAttribute("Reloading") ~= true
 	end
 
-	-- Weapon ladder: smallest configured range that still covers the distance wins; the held gun gets Hysteresis
-	-- extra studs so a border distance does not flap. With SkipEmpty, an empty or reloading gun is skipped.
 	local function weaponFor(distance, heldName)
 		local bonus = CONFIG.AutoUse.Hysteresis
 		local skipEmpty = CONFIG.AutoUse.SkipEmpty
@@ -573,8 +578,6 @@ return function(ui, page, panelObj)
 		return nil
 	end
 
-	-- With Teleport the gun is chosen for the distance you will have after the teleport. Without it: choose by the
-	-- projected distance, but only if that gun already covers the current distance.
 	local function chooseWeapon(root, part, heldName)
 		if tpOn() then
 			return weaponFor(teleportReach(), heldName)
@@ -583,7 +586,7 @@ return function(ui, page, panelObj)
 		local current = offset.Magnitude
 		local velocityOf = link.velocityOf
 		local targetVelocity = type(velocityOf) == "function" and velocityOf(part) or Vector3.zero
-		local relative = targetVelocity - root.AssemblyLinearVelocity -- own velocity is locally simulated, so it is reliable
+		local relative = targetVelocity - root.AssemblyLinearVelocity
 		local future = (offset + relative * CONFIG.AutoUse.Lookahead).Magnitude
 		local bonus = CONFIG.AutoUse.Hysteresis
 		local weapon = weaponFor(future, heldName)
@@ -594,7 +597,6 @@ return function(ui, page, panelObj)
 	end
 
 	local lastSwitch, missingWarned = 0, {}
-	-- true once the wanted tool is in the character's hand; otherwise starts equipping it and returns false
 	local function ensureEquipped(weapon)
 		local character = player.Character
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -619,11 +621,11 @@ return function(ui, page, panelObj)
 		end
 		lastSwitch = now
 		humanoid:EquipTool(tool)
-		return false -- it is in the hand on a following frame; the loop below fires then
+		return false
 	end
 
 	-- ---- teleport follow ----
-	local follow = { who = nil, bearing = 0, flat = Vector3.new(0, 0, -1) }
+	local follow = { who = nil, bearing = 0, flat = Vector3.new(0, 0, -1), home = nil }
 
 	local function desiredCFrame(root, part)
 		local cfg = CONFIG.AutoUse.Teleport
@@ -641,10 +643,10 @@ return function(ui, page, panelObj)
 				follow.flat = flat
 			end
 			position = target - flat * cfg.Distance
-		else -- "Side": keep one bearing per target, so a spinning or jittering target does not shake the character
+		else -- "Side": one bearing per target, so a spinning or jittering target does not shake the character
 			if follow.who ~= part.Parent then
 				follow.who = part.Parent
-				local away = root.Position - target
+				local away = (follow.home or root.Position) - target
 				follow.bearing = (away.X * away.X + away.Z * away.Z > 1) and math.atan2(away.Z, away.X) or 0
 			end
 			position = target + Vector3.new(math.cos(follow.bearing), 0, math.sin(follow.bearing)) * cfg.Distance
@@ -656,21 +658,30 @@ return function(ui, page, panelObj)
 		return CFrame.lookAt(position, Vector3.new(target.X, position.Y, target.Z))
 	end
 
+	-- Returns true when the character was put in the void this call (Void Spam), false otherwise.
 	local function followPart(root, part, dt)
 		local goal = desiredCFrame(root, part)
 		if goal.Position.Y < killHeight() + 60 then
-			return -- the target is next to the void: do not follow it there
+			return false -- the target is next to the void: do not follow it there
 		end
 		local speed = CONFIG.AutoUse.Teleport.Speed
-		local here = root.Position
+		local here = (voidActive() and follow.home) or root.Position -- root may be in the void; use the real spot
 		local delta = goal.Position - here
 		local distance = delta.Magnitude
 		local step = speed * dt
+		local placed
 		if speed <= 0 or distance <= step or distance < 0.05 then
-			placeRoot(root, goal)
+			placed = goal
 		else
-			placeRoot(root, CFrame.new(here + delta.Unit * step) * goal.Rotation)
+			placed = CFrame.new(here + delta.Unit * step) * goal.Rotation
 		end
+		follow.home = placed.Position
+		if inVoidPhase() then
+			placeRoot(root, CFrame.new(voidPosition(placed.Position)) * placed.Rotation)
+			return true
+		end
+		placeRoot(root, placed)
+		return false
 	end
 
 	-- ---- roam: fast movement around the map while waiting for a marked player to respawn ----
@@ -705,8 +716,7 @@ return function(ui, page, panelObj)
 			params.FilterDescendantsInstances = list
 		end
 
-		-- ground height under (x, z), or nil when nothing solid is there (void)
-		local function groundAt(x, z)
+		local function groundAt(x, z) -- ground height under (x, z), or nil when nothing solid is there (void)
 			local floorY = killHeight() + 40
 			local top = R.ceiling
 			local hit = workspace:Raycast(Vector3.new(x, top, z), Vector3.new(0, floorY - top, 0), params)
@@ -857,10 +867,12 @@ return function(ui, page, panelObj)
 
 	-- Heavy part, once per Heartbeat: who is the target and which gun fits.
 	local function acquire()
+		frameNo += 1
 		link.hvhActive = engagedAuto and tpOn()
 		auto.part, auto.loose, auto.weapon, auto.restWeapon = nil, nil, nil, nil
 		if not engagedAuto then
 			auto.mode = "off"
+			follow.home = nil
 			return
 		end
 		local character = player.Character
@@ -868,11 +880,13 @@ return function(ui, page, panelObj)
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not (humanoid and root) or humanoid.Health <= 0 then
 			auto.mode = "dead"
+			follow.home, lastSafe = nil, nil
 			return
 		end
 		local pickMarked = link.pickMarked
 		if type(pickMarked) ~= "function" then
 			auto.mode = "none"
+			follow.home = nil
 			return
 		end
 		local held = character:FindFirstChildOfClass("Tool")
@@ -886,6 +900,7 @@ return function(ui, page, panelObj)
 			end
 			return
 		end
+		follow.home = nil
 		if tp and CONFIG.AutoUse.Teleport.PrePosition then
 			local loose = pickMarked(root.Position, math.huge, true)
 			if loose then
@@ -920,22 +935,21 @@ return function(ui, page, panelObj)
 		if not (humanoid and root) or humanoid.Health <= 0 then
 			return
 		end
+		if root.Position.Y > voidBandTop() then
+			lastSafe = root.CFrame
+		end
 		local mode = auto.mode
 		local movable = not moveLocked()
 		local tp = tpOn()
+		local inVoid = false
 
-		if tp and movable then
-			if mode == "target" then
-				local part = auto.part
-				if part and part.Parent then
-					followPart(root, part, dt)
-				end
-			elseif mode == "shielded" then
-				local part = auto.loose
-				if part and part.Parent then
-					followPart(root, part, dt)
-				end
+		if tp and movable and (mode == "target" or mode == "shielded") then
+			local part = mode == "target" and auto.part or auto.loose
+			if part and part.Parent then
+				inVoid = followPart(root, part, dt)
 			end
+		elseif movable and root.Position.Y <= voidBandTop() then
+			rescueFromVoid() -- Auto Use is not following anyone: never leave the character down in the void
 		end
 		if mode == "waiting" and hvhOn() and CONFIG.AutoUse.HvH.Roam and movable then
 			roamKit.step(root, dt)
@@ -952,6 +966,9 @@ return function(ui, page, panelObj)
 		if mode ~= "target" or not movable or toolLocked() then
 			return
 		end
+		if inVoid and not voidCfg().FireInVoid then
+			return
+		end
 		local tool
 		if CONFIG.AutoUse.SwitchWeapons then
 			local weapon = auto.weapon
@@ -966,8 +983,9 @@ return function(ui, page, panelObj)
 			if not (part and part.Parent) then
 				return
 			end
-			-- never spend ammo while out of reach of the chosen gun (glide still travelling, shop trip just ended, ...)
-			if (part.Position - root.Position).Magnitude > weapon.range + CONFIG.AutoUse.Hysteresis + 2 then
+			-- never spend ammo while out of reach of the chosen gun; the real spot is used while in the void
+			local from = (inVoid and follow.home) or root.Position
+			if (part.Position - from).Magnitude > weapon.range + CONFIG.AutoUse.Hysteresis + 2 then
 				return
 			end
 		else
@@ -997,8 +1015,6 @@ return function(ui, page, panelObj)
 		end
 	end
 
-	-- Runs continuously (not only while Auto Use is engaged) so it can pick engagement back up the moment all
-	-- three dependencies line up.
 	local autoConns = {
 		RunService.Heartbeat:Connect(guarded(function()
 			if requestedAuto and not engagedAuto and dependenciesMet() then
@@ -1024,6 +1040,293 @@ return function(ui, page, panelObj)
 		table.clear(autoConns)
 		roamKit.reset()
 		link.hvhActive = false
+	end
+	local menuGuiRef = panelObj:FindFirstAncestorOfClass("ScreenGui")
+	if menuGuiRef then
+		menuGuiRef.Destroying:Connect(function()
+			if link.stopGun then pcall(link.stopGun) end
+		end)
+	end
+
+	-- ====== gear kit (same pop-out system as combat1.lua; copy kept in rage1.lua and rage2.lua) ======
+	-- Rows sit in the panel; every gear opens a pop-out card with that feature's options. Falls back to flat controls
+	-- in the panel when the menu's Main frame cannot be found.
+	local function buildGearKit(panelRef)
+		local TweenService = game:GetService("TweenService")
+		local SoundService = game:GetService("SoundService")
+		local menuGui = panelRef:FindFirstAncestorOfClass("ScreenGui")
+		local mainFrame = panelRef:FindFirstAncestor("Main") or (menuGui and menuGui:FindFirstChild("Main"))
+		local kit = { pops = {}, flat = mainFrame == nil }
+		local function nextOrder()
+			local last = 0
+			for _, child in ipairs(panelRef:GetChildren()) do
+				if child:IsA("GuiObject") then last = math.max(last, child.LayoutOrder) end
+			end
+			return last + 1
+		end
+		if kit.flat then
+			warn("[Frost/Rage] menu Main frame not found: gear pop-outs are replaced by flat controls")
+			function kit.newPop() local p = { content = panelRef }; kit.pops[#kit.pops + 1] = p; return p end
+			function kit.finish() end
+			function kit.header() end
+			function kit.checkRow(_, name, default, callback, bind) ui.checkbox(panelRef, name, default, callback, bind) end
+			function kit.gearRow() end
+			function kit.close() end
+			return kit
+		end
+		local mainScale = mainFrame:FindFirstChildOfClass("UIScale") or { Scale = 1 }
+		local function tw(obj, props, time, style)
+			TweenService:Create(obj, TweenInfo.new(time or 0.16, style or Enum.EasingStyle.Quad), props):Play()
+		end
+		local function mk(class, props, parent)
+			local o = Instance.new(class)
+			for k, v in pairs(props) do o[k] = v end
+			if o:IsA("GuiObject") and props.BorderSizePixel == nil then o.BorderSizePixel = 0 end
+			o.Parent = parent
+			return o
+		end
+		local title = panelRef:FindFirstChildOfClass("TextLabel")
+		local mainStroke = mainFrame:FindFirstChildOfClass("UIStroke")
+		local Pal = {
+			Sidebar = panelRef.BackgroundColor3,
+			Stroke = mainStroke and mainStroke.Color or Color3.fromRGB(56, 65, 80),
+			Muted = title and title.TextColor3 or Color3.fromRGB(139, 149, 165),
+			Font = title and title.Font or Enum.Font.Gotham,
+		}
+		Pal.Text, Pal.SurfaceHi, Pal.Accent = Pal.Muted, Pal.Stroke, Pal.Muted
+		local clickSnd = SoundService:FindFirstChild("FrostClick")
+		local function click()
+			if clickSnd then SoundService:PlayLocalSound(clickSnd) end
+		end
+
+		local POP_W, POP_MAXH = 236, 440
+		local openPop = nil
+
+		function kit.newPop(titleText)
+			local pop = { isOpen = false }
+			local catcher = mk("TextButton", {
+				Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.fromRGB(10, 13, 18),
+				BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 30, Visible = false, Active = true,
+			}, mainFrame)
+			mk("UICorner", { CornerRadius = UDim.new(0, 10) }, catcher)
+			local card = mk("Frame", {
+				BackgroundColor3 = Pal.Sidebar, AnchorPoint = Vector2.new(1, 0), ClipsDescendants = true, Active = true,
+				Size = UDim2.fromOffset(POP_W, 60),
+			}, catcher)
+			mk("UICorner", { CornerRadius = UDim.new(0, 10) }, card)
+			mk("UIStroke", { Color = Pal.Stroke }, card)
+			local popScale = mk("UIScale", { Scale = 1 }, card)
+			local scroll = mk("ScrollingFrame", {
+				BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+				ScrollBarThickness = 2, ScrollBarImageColor3 = Pal.Stroke,
+			}, card)
+			local content = mk("Frame", {
+				BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			}, scroll)
+			content:SetAttribute("Id", page.frame.Name .. "/" .. titleText)
+			local layout = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+			mk("UIPadding", {
+				PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+				PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+			}, content)
+
+			function pop.addHeader() -- built after the palette is sampled
+				local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 0 }, content)
+				mk("TextLabel", {
+					Text = titleText, Font = Pal.Font, TextSize = 14, TextColor3 = Pal.Text, BackgroundTransparency = 1,
+					TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 1, 0),
+				}, h)
+			end
+			local function place()
+				if not pop.anchor then return end
+				local ms = mainScale.Scale
+				local a = (pop.anchor.AbsolutePosition - mainFrame.AbsolutePosition) / ms
+				local sz = pop.anchor.AbsoluteSize / ms
+				local mw, mh = mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset
+				local right = math.clamp(a.X + sz.X, POP_W + 6, mw - 6)
+				local top = a.Y + sz.Y + 4
+				local h = card.Size.Y.Offset
+				if top + h > mh - 6 then top = math.max(6, mh - 6 - h) end
+				card.Position = UDim2.fromOffset(right, top)
+			end
+			local function fit()
+				local eff = card.AbsoluteSize.X / POP_W
+				if eff <= 0 then return end
+				card.Size = UDim2.fromOffset(POP_W, math.clamp(layout.AbsoluteContentSize.Y / eff + 20, 40, POP_MAXH))
+				place()
+			end
+			layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+				if pop.isOpen then fit() end
+			end)
+			function pop.open(anchor)
+				if openPop and openPop ~= pop then openPop.close() end
+				openPop = pop
+				pop.anchor, pop.isOpen = anchor, true
+				catcher.Visible = true
+				catcher.BackgroundTransparency = 1
+				tw(catcher, { BackgroundTransparency = 0.55 }, 0.2)
+				popScale.Scale = 0.7
+				tw(popScale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
+				fit()
+				task.spawn(function() -- layout sizes are only valid a frame after showing
+					RunService.RenderStepped:Wait()
+					if pop.isOpen then fit() end
+				end)
+				if pop.gear then pop.gear.open = true; pop.gear.refresh() end
+			end
+			function pop.close()
+				if not pop.isOpen then return end
+				pop.isOpen = false
+				if openPop == pop then openPop = nil end
+				tw(catcher, { BackgroundTransparency = 1 }, 0.16)
+				tw(popScale, { Scale = 0.8 }, 0.16)
+				task.delay(0.17, function()
+					if not pop.isOpen then catcher.Visible = false end
+				end)
+				if pop.gear then pop.gear.open = false; pop.gear.refresh() end
+			end
+			function pop.toggle(anchor)
+				click()
+				if pop.isOpen then pop.close() else pop.open(anchor) end
+			end
+			catcher.MouseButton1Click:Connect(pop.close)
+			catcher.MouseButton2Click:Connect(pop.close)
+			pop.content = content
+			kit.pops[#kit.pops + 1] = pop
+			return pop
+		end
+
+		function kit.close()
+			if openPop then openPop.close() end
+		end
+		kit.visibleConn = mainFrame:GetPropertyChangedSignal("Visible"):Connect(function()
+			if not mainFrame.Visible then kit.close() end
+		end)
+
+		function kit.finish() -- sample palette from the controls the menu just made, then add the pop-out titles
+			for _, pop in ipairs(kit.pops) do
+				for _, d in ipairs(pop.content:GetDescendants()) do
+					if d:IsA("TextButton") and d.BackgroundTransparency == 0 and Pal.Text == Pal.Muted then
+						local current = d:FindFirstChildWhichIsA("TextLabel")
+						if current and current.Text ~= "\u{2713}" then
+							Pal.Text, Pal.SurfaceHi = current.TextColor3, d.BackgroundColor3
+						end
+					end
+				end
+			end
+			for _, pop in ipairs(kit.pops) do
+				for _, d in ipairs(pop.content:GetDescendants()) do
+					if d:IsA("UIGradient") and Pal.Accent == Pal.Muted then
+						local points = d.Color.Keypoints
+						Pal.Accent = points[#points].Value
+					end
+				end
+			end
+			for _, pop in ipairs(kit.pops) do pop.addHeader() end
+		end
+
+		local function buildGear(parent, clickable) -- the menu's own gear drawing
+			local g = { hover = false, open = false }
+			local btn = mk(clickable and "TextButton" or "Frame", {
+				BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(26, 24),
+			}, parent)
+			if clickable then btn.Text, btn.AutoButtonColor = "", false end
+			mk("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+			local art = mk("Frame", {
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(96, 96),
+			}, btn)
+			mk("UIScale", { Scale = 17 / 96 }, art)
+			local parts = {}
+			local function line(x1, y1, x2, y2)
+				x1, y1, x2, y2 = x1 * 4, y1 * 4, x2 * 4, y2 * 4
+				local dx, dy = x2 - x1, y2 - y1
+				local f = mk("Frame", {
+					BackgroundColor3 = Pal.Muted, AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+					Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 9, 9),
+					Rotation = math.deg(math.atan2(dy, dx)),
+				}, art)
+				mk("UICorner", { CornerRadius = UDim.new(1, 0) }, f)
+				parts[#parts + 1] = f
+			end
+			for i = 0, 15 do
+				local a, b = i / 16 * math.pi * 2, (i + 1) / 16 * math.pi * 2
+				line(12 + math.cos(a) * 3, 12 + math.sin(a) * 3, 12 + math.cos(b) * 3, 12 + math.sin(b) * 3)
+			end
+			local points = {}
+			for i = 0, 5 do
+				for _, p in ipairs({ { -19, 7.6 }, { -12, 10.5 }, { 12, 10.5 }, { 19, 7.6 } }) do
+					local a = math.rad(i * 60 - 90 + p[1])
+					points[#points + 1] = { 12 + math.cos(a) * p[2], 12 + math.sin(a) * p[2] }
+				end
+			end
+			for i, p in ipairs(points) do
+				local n = points[i % #points + 1]
+				line(p[1], p[2], n[1], n[2])
+			end
+			function g.refresh()
+				local lit = g.hover or g.open
+				for _, p in ipairs(parts) do tw(p, { BackgroundColor3 = lit and Pal.Accent or Pal.Muted }, 0.18) end
+				tw(art, { Rotation = g.open and 60 or (g.hover and 30 or 0) }, 0.35, Enum.EasingStyle.Back)
+			end
+			if clickable then
+				btn.MouseEnter:Connect(function() g.hover = true; g.refresh() end)
+				btn.MouseLeave:Connect(function() g.hover = false; g.refresh() end)
+			end
+			g.btn = btn
+			return g
+		end
+
+		function kit.header(name)
+			local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextOrder() }, panelRef)
+			mk("TextLabel", {
+				Text = string.upper(name), Font = Pal.Font, TextSize = 11, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(0, 8), Size = UDim2.new(1, 0, 0, 16),
+			}, f)
+		end
+
+		-- a menu checkbox with an optional gear to its right
+		function kit.checkRow(pop, name, default, callback, bind)
+			local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = nextOrder() }, panelRef)
+			local h = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -32, 1, 0) }, r)
+			h:SetAttribute("Id", page.frame.Name .. "/" .. name)
+			ui.checkbox(h, name, default, callback, bind)
+			if pop then
+				local g = buildGear(r, true)
+				pop.gear = g
+				g.btn.MouseButton1Click:Connect(function() pop.toggle(g.btn) end)
+			end
+			return h
+		end
+
+		-- a row-shaped button (label + gear) that opens a pop-out
+		function kit.gearRow(name, pop)
+			local r = mk("TextButton", {
+				Text = "", AutoButtonColor = false, BackgroundColor3 = Pal.SurfaceHi, BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 28), LayoutOrder = nextOrder(),
+			}, panelRef)
+			mk("UICorner", { CornerRadius = UDim.new(0, 7) }, r)
+			local label = mk("TextLabel", {
+				Text = name, Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -44, 1, 0),
+			}, r)
+			local g = buildGear(r, false)
+			g.btn.Position = UDim2.new(1, -3, 0.5, 0)
+			pop.gear = g
+			r.MouseEnter:Connect(function()
+				g.hover = true; g.refresh()
+				tw(label, { Position = UDim2.fromOffset(12, 0), TextColor3 = Pal.Text })
+			end)
+			r.MouseLeave:Connect(function()
+				g.hover = false; g.refresh()
+				tw(label, { Position = UDim2.fromOffset(9, 0), TextColor3 = Pal.Muted })
+			end)
+			r.MouseButton1Click:Connect(function() pop.toggle(r) end)
+		end
+		return kit
 	end
 
 	-- ====== controls ======
@@ -1106,44 +1409,110 @@ return function(ui, page, panelObj)
 	keyedModule(panel, "Rapid Fire", Enum.KeyCode.B, function(active)
 		if active then installRapid() else uninstallRapid() end
 	end)
-	ui.slider(panel, "Fire Rate Multiplier", 1, 8, CONFIG.RapidFire.RateMultiplier, function(v)
+	keyedModule(panel, "Bullet Teleport", Enum.KeyCode.N, setTeleport)
+
+	local kit = buildGearKit(panel)
+	local auto_ = CONFIG.AutoUse
+
+	-- pop-outs first (their controls give the kit its colors), rows after
+	local rapidPop = kit.newPop("Rapid Fire")
+	ui.slider(rapidPop.content, "Fire Rate Multiplier", 1, 8, CONFIG.RapidFire.RateMultiplier, function(v)
 		CONFIG.RapidFire.RateMultiplier = v
 		if rapid then applyCooldowns() end
 	end)
-	ui.slider(panel, "Min Interval (ms)", 10, 200, math.floor(CONFIG.RapidFire.MinInterval * 1000 + 0.5), function(v)
+	ui.slider(rapidPop.content, "Min Interval (ms)", 10, 200, math.floor(CONFIG.RapidFire.MinInterval * 1000 + 0.5), function(v)
 		CONFIG.RapidFire.MinInterval = v / 1000
 		if rapid then applyCooldowns() end
 	end)
-	ui.checkbox(panel, "Hold To Fire", CONFIG.RapidFire.HoldToFire, function(on) CONFIG.RapidFire.HoldToFire = on end)
-	ui.checkbox(panel, "Clear Cooldown Attribute", CONFIG.RapidFire.IgnoreCooldownAttribute, function(on)
+	ui.checkbox(rapidPop.content, "Hold To Fire", CONFIG.RapidFire.HoldToFire, function(on) CONFIG.RapidFire.HoldToFire = on end)
+	ui.checkbox(rapidPop.content, "Clear Cooldown Attribute", CONFIG.RapidFire.IgnoreCooldownAttribute, function(on)
 		CONFIG.RapidFire.IgnoreCooldownAttribute = on
 	end)
 
-	keyedModule(panel, "Bullet Teleport", Enum.KeyCode.N, setTeleport)
-	ui.slider(panel, "Teleport Distance", 1, 20, CONFIG.BulletTeleport.Distance, function(v)
+	local btPop = kit.newPop("Bullet Teleport")
+	ui.slider(btPop.content, "Teleport Distance", 1, 20, CONFIG.BulletTeleport.Distance, function(v)
 		CONFIG.BulletTeleport.Distance = v
 	end)
-	ui.checkbox(panel, "Teleport Debug Print", CONFIG.BulletTeleport.Debug, function(on)
-		CONFIG.BulletTeleport.Debug = on
-	end)
+	ui.checkbox(btPop.content, "Debug Print", CONFIG.BulletTeleport.Debug, function(on) CONFIG.BulletTeleport.Debug = on end)
 
-	-- Auto Use: a player or several, set as Target, get shot at automatically once Silent Aim, Rapid Fire and
-	-- Bullet Teleport are all currently on (whatever bind mode armed each). Turning this checkbox on while a
-	-- dependency is still off just arms the request: it engages itself the moment all three line up, and
-	-- disengages the instant any one of them drops, without needing to be re-ticked.
-	ui.dropdown(panel, "Auto Use Target Source", { "Marked (Player List)", "Manual Usernames" },
-		CONFIG.AutoUse.UseMarkedStatus and "Marked (Player List)" or "Manual Usernames", function(v)
-			CONFIG.AutoUse.UseMarkedStatus = v == "Marked (Player List)"
+	local targetPop = kit.newPop("Auto Use Targets")
+	ui.dropdown(targetPop.content, "Target Source", { "Marked (Player List)", "Manual Usernames" },
+		auto_.UseMarkedStatus and "Marked (Player List)" or "Manual Usernames", function(v)
+			auto_.UseMarkedStatus = v == "Marked (Player List)"
 		end)
-	ui.textbox(panel, "Manual usernames, comma separated", function(text)
+	ui.textbox(targetPop.content, "Manual usernames, comma separated", function(text)
 		local names = {}
 		for name in text:gmatch("[^,]+") do
 			local trimmed = name:match("^%s*(.-)%s*$"):lower()
 			if trimmed ~= "" then names[trimmed] = true end
 		end
-		CONFIG.AutoUse.ManualNames = names
+		auto_.ManualNames = names
 	end)
-	ui.checkbox(panel, "Auto Use", false, function(on)
+	ui.dropdown(targetPop.content, "Multi-Target Select", { "Nearest", "Lowest Health", "Stick Until Dead", "Rotate" }, "Nearest",
+		function(v)
+			if type(link.select) == "table" then link.select.Mode = v end
+		end)
+	ui.slider(targetPop.content, "Rotate Interval (ms)", 500, 10000, 2500, function(v)
+		if type(link.select) == "table" then link.select.RotateInterval = v / 1000 end
+	end)
+
+	local weaponPop = kit.newPop("Auto Use Weapons")
+	ui.checkbox(weaponPop.content, "Auto Switch Weapons", auto_.SwitchWeapons, function(on) auto_.SwitchWeapons = on end)
+	ui.checkbox(weaponPop.content, "Skip Empty / Reloading", auto_.SkipEmpty, function(on) auto_.SkipEmpty = on end)
+	ui.slider(weaponPop.content, "Lookahead (ms)", 0, 1000, math.floor(auto_.Lookahead * 1000 + 0.5), function(v)
+		auto_.Lookahead = v / 1000
+	end)
+	ui.slider(weaponPop.content, "Switch Hysteresis", 0, 30, auto_.Hysteresis, function(v) auto_.Hysteresis = v end)
+	ui.slider(weaponPop.content, "Switch Interval (ms)", 50, 600, math.floor(auto_.SwitchInterval * 1000 + 0.5), function(v)
+		auto_.SwitchInterval = v / 1000
+	end)
+	for _, weapon in ipairs(auto_.Weapons) do
+		ui.slider(weaponPop.content, weapon.name .. " Range", 10, 500, weapon.range, function(v)
+			weapon.range = v
+			rebuildLadder()
+		end)
+	end
+
+	local tpPop = kit.newPop("Teleport")
+	local PLACEMENTS = { ["Side (stable)"] = "Side", ["Behind"] = "Behind", ["Above"] = "Above" }
+	ui.dropdown(tpPop.content, "Placement", { "Side (stable)", "Behind", "Above" }, "Side (stable)", function(v)
+		auto_.Teleport.Placement = PLACEMENTS[v] or "Side"
+	end)
+	ui.slider(tpPop.content, "Distance", 2, 40, auto_.Teleport.Distance, function(v) auto_.Teleport.Distance = v end)
+	ui.slider(tpPop.content, "Height", -10, 20, auto_.Teleport.Height, function(v) auto_.Teleport.Height = v end)
+	ui.slider(tpPop.content, "Speed (0 = instant)", 0, 3000, auto_.Teleport.Speed, function(v) auto_.Teleport.Speed = v end)
+	ui.checkbox(tpPop.content, "Pre-Position On Respawn Shield", auto_.Teleport.PrePosition, function(on)
+		auto_.Teleport.PrePosition = on
+	end)
+
+	local hvhPop = kit.newPop("HvH Options")
+	ui.checkbox(hvhPop.content, "Roam While Waiting", auto_.HvH.Roam, function(on) auto_.HvH.Roam = on end)
+	ui.slider(hvhPop.content, "Roam Speed", 50, 1500, auto_.HvH.RoamSpeed, function(v) auto_.HvH.RoamSpeed = v end)
+	ui.slider(hvhPop.content, "Roam Hover", 2, 40, auto_.HvH.RoamHover, function(v) auto_.HvH.RoamHover = v end)
+	ui.slider(hvhPop.content, "Roam Radius (0 = auto)", 0, 3000, auto_.HvH.RoamRadius, function(v) auto_.HvH.RoamRadius = v end)
+	ui.slider(hvhPop.content, "Weapon Switch (ms)", 10, 300, math.floor(auto_.HvH.SwitchInterval * 1000 + 0.5), function(v)
+		auto_.HvH.SwitchInterval = v / 1000
+	end)
+	ui.checkbox(hvhPop.content, "Pre-Equip While Waiting", auto_.HvH.PreEquip, function(on) auto_.HvH.PreEquip = on end)
+
+	local voidPop = kit.newPop("Void Spam")
+	local V = auto_.HvH.Void
+	ui.dropdown(voidPop.content, "Void Mode (HvH only)", { "Off", "Spam", "Hold" }, V.Mode, function(v) V.Mode = v end)
+	ui.dropdown(voidPop.content, "Void Place", { "Below Map", "Far Out" }, V.Place, function(v) V.Place = v end)
+	ui.slider(voidPop.content, "Depth Above Kill Height", 25, 400, V.Depth, function(v) V.Depth = v end)
+	ui.slider(voidPop.content, "Far Out Distance", 200, 6000, V.Far, function(v) V.Far = v end)
+	ui.slider(voidPop.content, "Spam: Void Frames", 1, 10, V.VoidFrames, function(v) V.VoidFrames = v end)
+	ui.slider(voidPop.content, "Spam: Home Frames", 1, 10, V.HomeFrames, function(v) V.HomeFrames = v end)
+	ui.checkbox(voidPop.content, "Fire While In Void", V.FireInVoid, function(on) V.FireInVoid = on end)
+
+	kit.finish()
+
+	kit.gearRow("Rapid Fire Options", rapidPop)
+	kit.gearRow("Bullet Teleport Options", btPop)
+
+	kit.header("Auto Use")
+	-- the checkbox only records the request; the monitor engages once Silent Aim, Rapid Fire and Bullet Teleport are all on
+	kit.checkRow(targetPop, "Auto Use", false, function(on)
 		requestedAuto = on
 		if on then
 			if not dependenciesMet() then
@@ -1153,80 +1522,10 @@ return function(ui, page, panelObj)
 			disengageAuto()
 		end
 	end)
-	ui.checkbox(panel, "Auto Switch Weapons", CONFIG.AutoUse.SwitchWeapons, function(on)
-		CONFIG.AutoUse.SwitchWeapons = on
-	end)
-	ui.checkbox(panel, "Skip Empty / Reloading Guns", CONFIG.AutoUse.SkipEmpty, function(on) CONFIG.AutoUse.SkipEmpty = on end)
-	ui.slider(panel, "Weapon Lookahead (ms)", 0, 1000, math.floor(CONFIG.AutoUse.Lookahead * 1000 + 0.5), function(v)
-		CONFIG.AutoUse.Lookahead = v / 1000
-	end)
-	ui.slider(panel, "Weapon Switch Hysteresis", 0, 30, CONFIG.AutoUse.Hysteresis, function(v)
-		CONFIG.AutoUse.Hysteresis = v
-	end)
-	ui.slider(panel, "Weapon Switch Interval (ms)", 50, 600, math.floor(CONFIG.AutoUse.SwitchInterval * 1000 + 0.5), function(v)
-		CONFIG.AutoUse.SwitchInterval = v / 1000
-	end)
-	for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
-		ui.slider(panel, weapon.name .. " Range", 10, 500, weapon.range, function(v)
-			weapon.range = v
-			rebuildLadder()
-		end)
-	end
+	kit.gearRow("Weapons", weaponPop)
+	kit.checkRow(tpPop, "Teleport", auto_.Teleport.Enabled, function(on) auto_.Teleport.Enabled = on end)
 
-	-- Teleport: put the character next to the Auto Use target every tick.
-	ui.checkbox(panel, "Auto Use Teleport", CONFIG.AutoUse.Teleport.Enabled, function(on)
-		CONFIG.AutoUse.Teleport.Enabled = on
-	end)
-	local PLACEMENTS = { ["Side (stable)"] = "Side", ["Behind"] = "Behind", ["Above"] = "Above" }
-	ui.dropdown(panel, "Teleport Placement", { "Side (stable)", "Behind", "Above" }, "Side (stable)", function(v)
-		CONFIG.AutoUse.Teleport.Placement = PLACEMENTS[v] or "Side"
-	end)
-	ui.slider(panel, "Auto Use TP Distance", 2, 40, CONFIG.AutoUse.Teleport.Distance, function(v)
-		CONFIG.AutoUse.Teleport.Distance = v
-	end)
-	ui.slider(panel, "Auto Use TP Height", -10, 20, CONFIG.AutoUse.Teleport.Height, function(v)
-		CONFIG.AutoUse.Teleport.Height = v
-	end)
-	ui.slider(panel, "Auto Use TP Speed (0 = instant)", 0, 3000, CONFIG.AutoUse.Teleport.Speed, function(v)
-		CONFIG.AutoUse.Teleport.Speed = v
-	end)
-	ui.checkbox(panel, "Pre-Position On Respawn Shield", CONFIG.AutoUse.Teleport.PrePosition, function(on)
-		CONFIG.AutoUse.Teleport.PrePosition = on
-	end)
-
-	-- HvH: teleport at any distance, faster weapon switches, roam while the targets are down.
-	ui.checkbox(panel, "HvH Mode", CONFIG.AutoUse.HvH.Enabled, function(on)
-		CONFIG.AutoUse.HvH.Enabled = on
-	end)
-	ui.checkbox(panel, "HvH Roam While Waiting", CONFIG.AutoUse.HvH.Roam, function(on)
-		CONFIG.AutoUse.HvH.Roam = on
-	end)
-	ui.slider(panel, "HvH Roam Speed", 50, 1500, CONFIG.AutoUse.HvH.RoamSpeed, function(v)
-		CONFIG.AutoUse.HvH.RoamSpeed = v
-	end)
-	ui.slider(panel, "HvH Roam Hover", 2, 40, CONFIG.AutoUse.HvH.RoamHover, function(v)
-		CONFIG.AutoUse.HvH.RoamHover = v
-	end)
-	ui.slider(panel, "HvH Roam Radius (0 = auto)", 0, 3000, CONFIG.AutoUse.HvH.RoamRadius, function(v)
-		CONFIG.AutoUse.HvH.RoamRadius = v
-	end)
-	ui.slider(panel, "HvH Weapon Switch (ms)", 10, 300, math.floor(CONFIG.AutoUse.HvH.SwitchInterval * 1000 + 0.5), function(v)
-		CONFIG.AutoUse.HvH.SwitchInterval = v / 1000
-	end)
-	ui.checkbox(panel, "HvH Pre-Equip While Waiting", CONFIG.AutoUse.HvH.PreEquip, function(on)
-		CONFIG.AutoUse.HvH.PreEquip = on
-	end)
-
-	-- Several marked players: which one first. Carried out by rage1.lua's pickMarked through link.select.
-	ui.dropdown(panel, "Multi-Target Select", { "Nearest", "Lowest Health", "Stick Until Dead", "Rotate" }, "Nearest",
-		function(v)
-			if type(link.select) == "table" then
-				link.select.Mode = v
-			end
-		end)
-	ui.slider(panel, "Rotate Interval (ms)", 500, 10000, 2500, function(v)
-		if type(link.select) == "table" then
-			link.select.RotateInterval = v / 1000
-		end
-	end)
+	kit.header("HvH")
+	kit.checkRow(hvhPop, "HvH Mode", auto_.HvH.Enabled, function(on) auto_.HvH.Enabled = on end)
+	kit.gearRow("Void Spam", voidPop)
 end
