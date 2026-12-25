@@ -3,6 +3,22 @@
     Silent Aim: aim redirection through GunHandler.GetAim / Trace / ViewData, FOV circle, friends mode, ragdoll filter.
     The right panel (rage2.lua) reads link.shot, which the GetAim wrapper below publishes.
 
+    Cross-file contract on getgenv().FrostRage (shared with rage2.lua's Auto Use feature):
+      link.aimOn        - set here: true while Silent Aim is installed (install() succeeded), false once uninstalled.
+                           rage2.lua reads this as one of Auto Use's three "must be on" conditions.
+      link.autoOn       - set by rage2.lua: true only while Auto Use is actually engaged (requested AND all three
+                           of Silent Aim / Rapid Fire / Bullet Teleport are on). Read here by pickTarget below.
+      link.getTargets() - set by rage2.lua: returns an array of Player instances currently marked as Auto Use
+                           targets (from the Player List's "Target" status or a manual username list). Read here
+                           by pickTarget below. Safe to call even if nil/missing: guarded with type() checks.
+      link.pickMarked(origin, range) - set here while Silent Aim is installed (nil otherwise): nearest alive,
+                           targetable, in-range player from link.getTargets(), as a part, ignoring FOV. rage2.lua
+                           calls it to find the Auto Use target BEFORE any gun is equipped or fired.
+    When link.autoOn is true and link.getTargets() returns at least one targetable, in-range player, Silent Aim
+    locks onto the nearest such player regardless of the FOV radius or cursor position (Auto Use's whole point is
+    that you don't have to aim). It falls back to the normal FOV-based pick (pickInFov) when no marked target is
+    targetable or in range right now, so Silent Aim keeps working as before if Auto Use's target list is empty.
+
     Game-specific names carried over from the supplied script (not re-measured here):
       ReplicatedStorage.Modules.GunHandler (GetAim, Trace, ViewData, CastBullet)
       ReplicatedStorage.MainModule (CheckTeam, Ignored)
@@ -24,6 +40,8 @@ return function(ui, page, panelObj)
 		pcall(link.stopAim)
 	end
 	link.shot = nil -- { part, time }; written by the GetAim wrapper, read by the ViewData wrapper and by rage2.lua
+	link.aimOn = false -- Auto Use dependency flag; set true/false below as Silent Aim is installed/uninstalled
+	link.pickMarked = nil -- set in install(), cleared in uninstall()
 
 	local player = Players.LocalPlayer
 
@@ -239,6 +257,47 @@ return function(ui, page, panelObj)
 		return bestPart
 	end
 
+	-- Nearest alive, targetable, in-range player from Auto Use's marked list (rage2.lua's link.getTargets), ignoring
+	-- the FOV radius and cursor position. Returns the target part, or nil when no marked player qualifies.
+	-- Exposed as link.pickMarked so rage2.lua can find the target before any gun is equipped or fired.
+	local function pickMarked(origin, range)
+		if type(link.getTargets) ~= "function" then
+			return nil
+		end
+		local ok, marked = pcall(link.getTargets)
+		if not (ok and type(marked) == "table") then
+			return nil
+		end
+		local bestPart, bestDistance = nil, math.huge
+		for _, other in ipairs(marked) do
+			if typeof(other) == "Instance" and other:IsA("Player") and isTargetable(other) then
+				local character = other.Character
+				local part = targetPartOf(character)
+				if part then
+					local distance = (part.Position - origin).Magnitude
+					if distance <= range and distance < bestDistance
+						and (not CONFIG.WallCheck or isVisible(character, part))
+					then
+						bestPart, bestDistance = part, distance
+					end
+				end
+			end
+		end
+		return bestPart
+	end
+
+	-- Auto Use override: while rage2.lua has Auto Use engaged, shots lock onto the nearest marked player. Falls back
+	-- to the normal FOV-based pick when Auto Use is off, or on but no marked player qualifies right now.
+	local function pickTarget(origin, range)
+		if link.autoOn then
+			local part = pickMarked(origin, range)
+			if part then
+				return part
+			end
+		end
+		return pickInFov(origin, range)
+	end
+
 	-- ====== wrappers (each falls through to the original once the session is gone) ======
 	local function wrappedGetAim(origin, ...)
 		local direction, magnitude = original.GetAim(origin, ...)
@@ -247,7 +306,7 @@ return function(ui, page, panelObj)
 		end
 		local tool = equippedGun()
 		if tool and typeof(origin) == "Vector3" then
-			local part = pickInFov(origin, weaponRange(tool))
+			local part = pickTarget(origin, weaponRange(tool))
 			if part then
 				local delta = part.Position - origin
 				if delta.Magnitude > 0.001 then
@@ -264,7 +323,7 @@ return function(ui, page, panelObj)
 		if session and type(self) == "table" and equippedGun() and self.Shooter == player.Character then
 			local origin = self.ForcedOrigin
 			if typeof(origin) == "Vector3" then
-				local part = pickInFov(origin, CONFIG.MaxDistance or tonumber(self.Range) or 200)
+				local part = pickTarget(origin, CONFIG.MaxDistance or tonumber(self.Range) or 200)
 				if part then
 					local normal = Vector3.new(0, 1, 0)
 					self.AimPosition, self.Hit, self.Normal, self.AimLockPart = part.Position, part, normal, nil
@@ -379,6 +438,8 @@ return function(ui, page, panelObj)
 			return
 		end
 		session = nil
+		link.aimOn = false -- Auto Use (rage2.lua) depends on this; must drop the moment Silent Aim stops
+		link.pickMarked = nil
 		for _, connection in ipairs(current.connections) do
 			connection:Disconnect()
 		end
@@ -435,6 +496,8 @@ return function(ui, page, panelObj)
 				task.wait(1)
 			end
 		end)
+		link.pickMarked = pickMarked
+		link.aimOn = true -- Auto Use (rage2.lua) can now count Silent Aim as "on"
 		return true
 	end
 
