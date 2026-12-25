@@ -437,7 +437,388 @@ return function(ui, page, panelObj)
 		end)
 		return true
 	end
-	link.stopAim = uninstall
+
+	-- ====== color picker (same picker as visuals1.lua: saturation/value square, hue bar, hex + RGB fields) ======
+	-- Palette is re-sampled from the live menu on every open, so theme switches are picked up.
+	link.saved = type(link.saved) == "table" and link.saved or {}
+	local uiConns = {}
+	local colorKit = (function()
+		local TweenService = game:GetService("TweenService")
+		local SoundService = game:GetService("SoundService")
+		local GuiService = game:GetService("GuiService")
+		local WHITE, BLACK = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+
+		local menuGui = panelObj:FindFirstAncestorOfClass("ScreenGui")
+		local mainFrame = panelObj:FindFirstAncestor("Main") or (menuGui and menuGui:FindFirstChild("Main"))
+		if not mainFrame then
+			return nil
+		end
+		local mainScale = mainFrame:FindFirstChildOfClass("UIScale") or { Scale = 1 }
+
+		local function tw(obj, props, time, style)
+			TweenService:Create(obj, TweenInfo.new(time or 0.16, style or Enum.EasingStyle.Quad), props):Play()
+		end
+		local function mk(class, props, parent)
+			local o = Instance.new(class)
+			for k, v in pairs(props) do o[k] = v end
+			if o:IsA("GuiObject") and props.BorderSizePixel == nil then o.BorderSizePixel = 0 end
+			o.Parent = parent
+			return o
+		end
+
+		local Pal = {}
+		local function samplePal()
+			local title = panelObj:FindFirstChildOfClass("TextLabel")
+			local stroke = mainFrame:FindFirstChildOfClass("UIStroke")
+			Pal.Sidebar = panelObj.BackgroundColor3
+			Pal.Background = mainFrame.BackgroundColor3
+			Pal.Stroke = stroke and stroke.Color or Color3.fromRGB(56, 65, 80)
+			Pal.Muted = title and title.TextColor3 or Color3.fromRGB(139, 149, 165)
+			Pal.Font = title and title.Font or Enum.Font.Gotham
+			Pal.Text, Pal.SurfaceHi, Pal.Accent = Pal.Muted, Pal.Stroke, Pal.Muted
+			for _, d in ipairs(panelObj:GetDescendants()) do -- the menu's own dropdown head carries Text / SurfaceHi
+				if d:IsA("TextButton") and d.BackgroundTransparency == 0 then
+					local current = d:FindFirstChildWhichIsA("TextLabel")
+					if current and current.Text ~= "\u{2713}" then
+						Pal.Text, Pal.SurfaceHi = current.TextColor3, d.BackgroundColor3
+						break
+					end
+				end
+			end
+			for _, d in ipairs(panelObj:GetDescendants()) do -- a slider bar's gradient end is the Accent
+				if d:IsA("UIGradient") then
+					local points = d.Color.Keypoints
+					Pal.Accent = points[#points].Value
+					break
+				end
+			end
+		end
+
+		local clickSnd = SoundService:FindFirstChild("FrostClick")
+		local function click()
+			if clickSnd then SoundService:PlayLocalSound(clickSnd) end
+		end
+
+		local PICK_W, PICK_H = 196, 226
+		local picker = { isOpen = false, h = 0, s = 0, v = 1, drag = nil, cb = nil, default = nil }
+		local pc = nil
+		local hooked = false
+
+		local function to255(c)
+			return math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)
+		end
+		local function toHex(c)
+			local r, g, b = to255(c)
+			return string.format("#%02X%02X%02X", r, g, b)
+		end
+		local function parseHex(text)
+			local str = text:gsub("[#%s]", "")
+			if #str == 3 then str = str:gsub(".", "%0%0") end
+			if #str ~= 6 or not str:match("^%x+$") then return nil end
+			return Color3.fromRGB(tonumber(str:sub(1, 2), 16), tonumber(str:sub(3, 4), 16), tonumber(str:sub(5, 6), 16))
+		end
+
+		-- GetMouseLocation vs AbsolutePosition can differ by the top-bar inset; the offset is measured from a real click
+		-- inside the swatch instead of assumed.
+		local mouseOff = nil
+		local function calibrate(obj)
+			local m = UserInputService:GetMouseLocation()
+			local ins = GuiService:GetGuiInset()
+			local candidates = {
+				Vector2.zero, -ins, ins, Vector2.new(0, -36), Vector2.new(0, 36), Vector2.new(0, -58), Vector2.new(0, 58),
+				Vector2.new(0, -22), Vector2.new(0, 22),
+			}
+			local ap, as = obj.AbsolutePosition, obj.AbsoluteSize
+			for _, c in ipairs(candidates) do
+				local p = m + c
+				if p.X >= ap.X - 1 and p.X <= ap.X + as.X + 1 and p.Y >= ap.Y - 1 and p.Y <= ap.Y + as.Y + 1 then
+					mouseOff = c
+					return
+				end
+			end
+		end
+		local function mouseGui()
+			local v = UserInputService:GetMouseLocation()
+			if mouseOff then return v + mouseOff end
+			if menuGui and not menuGui.IgnoreGuiInset then v = v - GuiService:GetGuiInset() end
+			return v
+		end
+
+		local function refresh(notify)
+			if not pc then return end
+			local c = Color3.fromHSV(picker.h, picker.s, picker.v)
+			pc.sv.BackgroundColor3 = Color3.fromHSV(picker.h, 1, 1)
+			pc.svCur.Position = UDim2.fromScale(picker.s, 1 - picker.v)
+			pc.hueCur.Position = UDim2.new(picker.h, 0, 0.5, 0)
+			pc.preview.BackgroundColor3 = c
+			if not pc.hex:IsFocused() then pc.hex.Text = toHex(c) end
+			local r, g, b = to255(c)
+			local vals = { r, g, b }
+			for i = 1, 3 do
+				if not pc.rgb[i]:IsFocused() then pc.rgb[i].Text = tostring(vals[i]) end
+			end
+			if notify and picker.cb then picker.cb(c) end
+		end
+
+		local function setColor(c, notify, keepHue)
+			local h, s, v = c:ToHSV()
+			if keepHue and (s < 0.002 or v < 0.002) then h = picker.h end -- greys and black have no hue of their own
+			picker.h, picker.s, picker.v = h, s, v
+			refresh(notify)
+		end
+
+		local function commitRGB()
+			local r, g, b = to255(Color3.fromHSV(picker.h, picker.s, picker.v))
+			local vals = { r, g, b }
+			for i = 1, 3 do
+				local n = tonumber(pc.rgb[i].Text)
+				if n then vals[i] = math.clamp(math.floor(n + 0.5), 0, 255) end
+			end
+			setColor(Color3.fromRGB(vals[1], vals[2], vals[3]), true, true)
+		end
+
+		local function dragStep()
+			if not (pc and picker.drag) then return end
+			if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				picker.drag = nil
+				return
+			end
+			local m = mouseGui()
+			if picker.drag == "sv" then
+				local ap, as = pc.sv.AbsolutePosition, pc.sv.AbsoluteSize
+				picker.s = math.clamp((m.X - ap.X) / math.max(as.X, 1), 0, 1)
+				picker.v = 1 - math.clamp((m.Y - ap.Y) / math.max(as.Y, 1), 0, 1)
+			else
+				local ap, as = pc.hue.AbsolutePosition, pc.hue.AbsoluteSize
+				picker.h = math.clamp((m.X - ap.X) / math.max(as.X, 1), 0, 1)
+			end
+			refresh(true)
+		end
+
+		local function buildPicker()
+			samplePal()
+			pc = { rgb = {} }
+			pc.catcher = mk("TextButton", {
+				Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.fromRGB(10, 13, 18), BackgroundTransparency = 1,
+				Size = UDim2.fromScale(1, 1), ZIndex = 40, Visible = false, Active = true,
+			}, mainFrame)
+			mk("UICorner", { CornerRadius = UDim.new(0, 10) }, pc.catcher)
+			local card = mk("Frame", {
+				BackgroundColor3 = Pal.Sidebar, AnchorPoint = Vector2.new(1, 0), Active = true,
+				Size = UDim2.fromOffset(PICK_W, PICK_H),
+			}, pc.catcher)
+			pc.card = card
+			mk("UICorner", { CornerRadius = UDim.new(0, 10) }, card)
+			mk("UIStroke", { Color = Pal.Stroke }, card)
+			pc.scale = mk("UIScale", { Scale = 1 }, card)
+
+			pc.title = mk("TextLabel", {
+				Text = "", Font = Pal.Font, TextSize = 14, TextColor3 = Pal.Text, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+				Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(130, 18),
+			}, card)
+			local reset = mk("TextButton", {
+				Text = "Reset", Font = Pal.Font, TextSize = 12, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+				AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromOffset(PICK_W - 10, 6),
+				Size = UDim2.fromOffset(40, 18),
+			}, card)
+			reset.MouseEnter:Connect(function() tw(reset, { TextColor3 = Pal.Accent }, 0.12) end)
+			reset.MouseLeave:Connect(function() tw(reset, { TextColor3 = Pal.Muted }, 0.12) end)
+			reset.MouseButton1Click:Connect(function()
+				if picker.default then
+					local h, s, v = picker.default:ToHSV()
+					picker.h, picker.s, picker.v = h, s, v
+					refresh(true)
+				end
+			end)
+
+			-- saturation (x) / value (y) square on top of the pure hue
+			pc.sv = mk("Frame", {
+				BackgroundColor3 = Color3.new(1, 0, 0), Position = UDim2.fromOffset(10, 28), Size = UDim2.fromOffset(176, 110),
+			}, card)
+			mk("UICorner", { CornerRadius = UDim.new(0, 6) }, pc.sv)
+			local white = mk("Frame", { BackgroundColor3 = WHITE, Size = UDim2.fromScale(1, 1) }, pc.sv)
+			mk("UICorner", { CornerRadius = UDim.new(0, 6) }, white)
+			mk("UIGradient", { Transparency = NumberSequence.new(0, 1) }, white)
+			local black = mk("Frame", { BackgroundColor3 = BLACK, Size = UDim2.fromScale(1, 1) }, pc.sv)
+			mk("UICorner", { CornerRadius = UDim.new(0, 6) }, black)
+			mk("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }, black)
+			pc.svCur = mk("Frame", {
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10),
+			}, pc.sv)
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, pc.svCur)
+			mk("UIStroke", { Color = WHITE, Thickness = 2 }, pc.svCur)
+			local ring = mk("Frame", {
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.new(1, 5, 1, 5),
+			}, pc.svCur)
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
+			mk("UIStroke", { Color = BLACK, Thickness = 1, Transparency = 0.3 }, ring)
+			local svHit = mk("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, pc.sv)
+			svHit.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					picker.drag = "sv"
+					dragStep()
+				end
+			end)
+
+			-- hue bar
+			pc.hue = mk("Frame", { BackgroundColor3 = WHITE, Position = UDim2.fromOffset(10, 146), Size = UDim2.fromOffset(176, 12) }, card)
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, pc.hue)
+			local keys = {}
+			for i = 0, 6 do keys[#keys + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV((i / 6) % 1, 1, 1)) end
+			mk("UIGradient", { Color = ColorSequence.new(keys) }, pc.hue)
+			pc.hueCur = mk("Frame", {
+				BackgroundColor3 = WHITE, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
+				Size = UDim2.fromOffset(4, 18),
+			}, pc.hue)
+			mk("UICorner", { CornerRadius = UDim.new(0, 2) }, pc.hueCur)
+			mk("UIStroke", { Color = BLACK, Thickness = 1, Transparency = 0.3 }, pc.hueCur)
+			local hueHit = mk("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, pc.hue)
+			hueHit.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					picker.drag = "hue"
+					dragStep()
+				end
+			end)
+
+			-- preview, hex, R G B
+			pc.preview = mk("Frame", { BackgroundColor3 = WHITE, Position = UDim2.fromOffset(10, 166), Size = UDim2.fromOffset(36, 22) }, card)
+			mk("UICorner", { CornerRadius = UDim.new(0, 5) }, pc.preview)
+			mk("UIStroke", { Color = Pal.Stroke }, pc.preview)
+			pc.hex = mk("TextBox", {
+				BackgroundColor3 = Pal.SurfaceHi, Text = "", PlaceholderText = "#RRGGBB", Font = Pal.Font, TextSize = 13,
+				TextColor3 = Pal.Text, PlaceholderColor3 = Pal.Muted, ClearTextOnFocus = false,
+				Position = UDim2.fromOffset(54, 166), Size = UDim2.fromOffset(132, 22),
+			}, card)
+			mk("UICorner", { CornerRadius = UDim.new(0, 5) }, pc.hex)
+			pc.hex.FocusLost:Connect(function()
+				local c = parseHex(pc.hex.Text)
+				if c then setColor(c, true, true) else refresh(false) end
+			end)
+			local letters = { "R", "G", "B" }
+			for i = 1, 3 do
+				local cell = mk("Frame", {
+					BackgroundColor3 = Pal.SurfaceHi, Position = UDim2.fromOffset(10 + (i - 1) * 62, 194), Size = UDim2.fromOffset(52, 22),
+				}, card)
+				mk("UICorner", { CornerRadius = UDim.new(0, 5) }, cell)
+				mk("TextLabel", {
+					Text = letters[i], Font = Pal.Font, TextSize = 12, TextColor3 = Pal.Muted, BackgroundTransparency = 1,
+					Size = UDim2.fromOffset(16, 22),
+				}, cell)
+				local tb = mk("TextBox", {
+					BackgroundTransparency = 1, Text = "", Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Text,
+					ClearTextOnFocus = false, Position = UDim2.fromOffset(16, 0), Size = UDim2.fromOffset(34, 22),
+				}, cell)
+				pc.rgb[i] = tb
+				tb.FocusLost:Connect(commitRGB)
+			end
+
+			pc.catcher.MouseButton1Click:Connect(function() picker.close() end)
+			pc.catcher.MouseButton2Click:Connect(function() picker.close() end)
+		end
+
+		function picker.close()
+			if not (picker.isOpen and pc) then return end
+			picker.isOpen, picker.drag, picker.cb = false, nil, nil
+			local closing = pc
+			tw(closing.catcher, { BackgroundTransparency = 1 }, 0.16)
+			tw(closing.scale, { Scale = 0.8 }, 0.16)
+			task.delay(0.17, function()
+				if closing.catcher.Parent and not picker.isOpen then closing.catcher.Visible = false end
+			end)
+		end
+
+		local function placePicker(anchor)
+			local ms = mainScale.Scale
+			local a = (anchor.AbsolutePosition - mainFrame.AbsolutePosition) / ms
+			local sz = anchor.AbsoluteSize / ms
+			local mw, mh = mainFrame.Size.X.Offset, mainFrame.Size.Y.Offset
+			local right = math.clamp(a.X + sz.X, math.min(PICK_W + 6, mw - 6), math.max(PICK_W + 6, mw - 6))
+			local top = a.Y + sz.Y + 4
+			if top + PICK_H > mh - 6 then top = math.max(6, mh - 6 - PICK_H) end
+			pc.card.Position = UDim2.fromOffset(right, top)
+		end
+
+		local function openPicker(anchor, titleText, color, cb, default)
+			if pc then pc.catcher:Destroy() end -- rebuilt each time so the current theme is used
+			buildPicker()
+			if not hooked then
+				hooked = true
+				table.insert(uiConns, RunService.RenderStepped:Connect(dragStep))
+				table.insert(uiConns, mainFrame:GetPropertyChangedSignal("Visible"):Connect(function()
+					if not mainFrame.Visible then picker.close() end
+				end))
+			end
+			picker.cb = nil -- no callbacks while the new color loads
+			picker.default = default
+			pc.title.Text = titleText
+			setColor(color, false)
+			picker.cb = cb
+			picker.isOpen = true
+			pc.catcher.Visible = true
+			pc.catcher.BackgroundTransparency = 1
+			tw(pc.catcher, { BackgroundTransparency = 0.6 }, 0.2)
+			placePicker(anchor)
+			pc.scale.Scale = 0.7
+			tw(pc.scale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
+		end
+
+		-- label + swatch row at the end of the panel; clicking the swatch opens the picker. key = remembered across a reload
+		local kit = { menuGui = menuGui }
+		function kit.colorRow(parent, name, initial, callback, key)
+			samplePal()
+			local color = initial
+			if key and link.saved[key] ~= nil then
+				color = link.saved[key]
+				callback(color)
+			end
+			local last = 0
+			for _, child in ipairs(parent:GetChildren()) do
+				if child:IsA("GuiObject") then last = math.max(last, child.LayoutOrder) end
+			end
+			local row = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = last + 1 }, parent)
+			mk("TextLabel", {
+				Text = name, Font = Pal.Font, TextSize = 13, TextColor3 = Pal.Text, BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, -46, 1, 0),
+			}, row)
+			local sw = mk("TextButton", {
+				Text = "", AutoButtonColor = false, BackgroundColor3 = color, AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(38, 16),
+			}, row)
+			sw:SetAttribute("Fixed", true) -- theme changes leave the picked color alone
+			mk("UICorner", { CornerRadius = UDim.new(0, 4) }, sw)
+			local stroke = mk("UIStroke", { Color = Pal.Stroke, Thickness = 1 }, sw)
+			sw.MouseEnter:Connect(function() tw(stroke, { Color = Pal.Accent }, 0.12) end)
+			sw.MouseLeave:Connect(function() tw(stroke, { Color = Pal.Stroke }, 0.12) end)
+			sw.MouseButton1Click:Connect(function()
+				click()
+				calibrate(sw)
+				openPicker(sw, name, color, function(c)
+					color = c
+					sw.BackgroundColor3 = c
+					if key then link.saved[key] = c end
+					callback(c)
+				end, initial)
+			end)
+			return row
+		end
+		return kit
+	end)()
+
+	local function cleanupUi()
+		for _, c in ipairs(uiConns) do
+			pcall(function() c:Disconnect() end)
+		end
+		table.clear(uiConns)
+	end
+	link.stopAim = function()
+		uninstall()
+		cleanupUi()
+	end
+	if colorKit and colorKit.menuGui then
+		colorKit.menuGui.Destroying:Connect(cleanupUi)
+	end
 
 	-- ====== controls ======
 	local panel = ui.panel(page, 1, "Silent Aim")
@@ -470,8 +851,14 @@ return function(ui, page, panelObj)
 		CONFIG.FOV.Opacity = v / 100
 		restyle()
 	end)
-	ui.colorPicker(panel, "FOV Color", CONFIG.FOV.Color, function(color)
+	local function setFovColor(color)
 		CONFIG.FOV.Color = color
 		restyle()
-	end)
+	end
+	if colorKit then -- full picker, appended after the sliders so it must stay the last control
+		colorKit.colorRow(panel, "FOV Color", CONFIG.FOV.Color, setFovColor, "rage.fovColor")
+	else
+		warn("[Frost/Rage] menu Main frame not found: using the swatch color picker instead")
+		ui.colorPicker(panel, "FOV Color", CONFIG.FOV.Color, setFovColor)
+	end
 end
