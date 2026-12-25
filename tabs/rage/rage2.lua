@@ -1,8 +1,33 @@
 --[[
     Frost Client - Rage tab, RIGHT panel (tabs/rage/rage2.lua)
-    Gun mods: Rapid Fire (cooldown upvalue patch + hold-to-fire) and Bullet Teleport (FireServer origin rewrite).
-    Bullet Teleport only acts while Silent Aim (rage1.lua) is on, because it needs the shot target that
-    rage1.lua publishes as getgenv().FrostRage.shot.
+    Gun mods: Rapid Fire (cooldown upvalue patch + hold-to-fire), Bullet Teleport (FireServer origin rewrite),
+    and Auto Use (auto-fires at marked targets without you having to aim).
+
+    Cross-file contract on getgenv().FrostRage (shared with rage1.lua's Silent Aim):
+      link.shot         - { part, time }; written by rage1.lua's GetAim wrapper, read here for Auto Use firing
+                           and by rewriteShot below for Bullet Teleport. Already existed before Auto Use.
+      link.aimOn        - read here: true while rage1.lua's Silent Aim is installed. One of Auto Use's three
+                           "must be on" dependencies.
+      link.autoOn       - set here: true only while Auto Use is actually engaged (requested AND Silent Aim,
+                           Rapid Fire and Bullet Teleport are all currently on). rage1.lua reads this to decide
+                           whether to override its FOV-based target pick with Auto Use's marked-target list.
+      link.getTargets() - set here: returns an array of Player instances currently marked as Auto Use targets,
+                           from either the Player List's "Target" status (env.FROST_PLAYER_STATUS, written by
+                           ui/players/playerlist.lua) or a manual username list typed into this panel.
+
+    Auto Use's gating: engaging is NOT tied to the Auto Use checkbox alone (ui.checkbox gives tab scripts no way
+    to un-tick a checkbox from the outside), so the checkbox only records what the user wants ("requested"). A
+    Heartbeat monitor engages the real effect only once all three dependencies are true, whatever bind mode
+    (Hold / Toggle / Always) armed each of them, and disengages the instant any one of them turns off again.
+    While engaged it shares Rapid Fire's own cooldown clock (lastActivate) so holding the mouse yourself and
+    Auto Use firing never double the effective fire rate.
+
+    Auto Use weapon ladder (tools in the Backpack, names include the brackets): the nearest alive marked target
+    decides which gun is out. The smallest range that still covers the distance wins:
+      distance <= 65  -> [TacticalShotgun]      distance <= 95 -> [Double-Barrel SG]      distance <= 250 -> [Revolver]
+    Beyond the largest range nothing is equipped or fired. A target that dies drops out of the pick, so the next
+    nearest live marked player (or none) decides. Equipping uses Humanoid:EquipTool, at most once per SwitchInterval.
+    The ranges are the user's numbers and are sliders below; the guns' own Range values were not measured here.
 
     Game-specific names carried over from the supplied script (not re-measured here):
       GunHandler.GetCanShoot; tool children ShootingCooldown / Ammo; tool attributes "Cooldown" / "Reloading";
@@ -25,6 +50,7 @@ return function(ui, page, panelObj)
 		pcall(link.stopGun)
 	end
 	env.FrostRageRewrite = nil
+	link.autoOn = false -- Auto Use dependency flag read by rage1.lua; set true/false below as Auto Use (dis)engages
 
 	local player = Players.LocalPlayer
 
@@ -39,6 +65,17 @@ return function(ui, page, panelObj)
 			Distance = 3,                   -- studs in front of the target where the reported muzzle origin is placed
 			Debug = false,                  -- print where each shot was moved and whether the target lost health
 		},
+		AutoUse = {
+			UseMarkedStatus = true, -- true = pull targets from the Player List's "Target" status; false = manual usernames below
+			ManualNames = {},       -- set [lowercased username] = true, filled from the textbox below
+			SwitchWeapons = true,   -- false = fire whatever gun is already equipped, no range ladder
+			SwitchInterval = 0.3,   -- seconds between equip attempts, so a target on a border can't flap guns
+			Weapons = {             -- tool names include the brackets; ranges in studs, smallest covering range wins
+				{ name = "[TacticalShotgun]", range = 65 },
+				{ name = "[Double-Barrel SG]", range = 95 },
+				{ name = "[Revolver]", range = 250 },
+			},
+		},
 	}
 
 	local canPatch = type(getconnections) == "function"
@@ -50,7 +87,7 @@ return function(ui, page, panelObj)
 	local GunHandler, originalCanShoot
 	local patched = {} -- [handler function] = { tool, index, base }
 	local scannedTools = setmetatable({}, { __mode = "k" })
-	local holding, lastActivate = false, 0
+	local holding, lastActivate = false, 0 -- lastActivate is shared with Auto Use below so the two can't double-fire
 
 	-- ====== Rapid Fire ======
 	local function equippedGun()
@@ -329,9 +366,176 @@ return function(ui, page, panelObj)
 		end
 	end
 
+	-- ====== Auto Use ======
+	-- Target list: either the Player List's "Target" status (env.FROST_PLAYER_STATUS, shared with
+	-- ui/players/playerlist.lua) or a manual, comma-separated username list typed below.
+	local function currentTargets()
+		local list = {}
+		if CONFIG.AutoUse.UseMarkedStatus then
+			local status = env.FROST_PLAYER_STATUS
+			if type(status) == "table" then
+				for _, plr in ipairs(Players:GetPlayers()) do
+					if status[plr.UserId] == "Target" then
+						list[#list + 1] = plr
+					end
+				end
+			end
+		else
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if CONFIG.AutoUse.ManualNames[plr.Name:lower()] then
+					list[#list + 1] = plr
+				end
+			end
+		end
+		return list
+	end
+	link.getTargets = currentTargets
+
+	-- Must be true at the same moment, whatever bind mode (Hold / Toggle / Always) armed each one.
+	local function dependenciesMet()
+		return link.aimOn == true and rapid ~= nil and env.FrostRageRewrite == rewriteShot
+	end
+
+	local requestedAuto, engagedAuto = false, false
+
+	local function disengageAuto(reason)
+		if not engagedAuto then
+			return
+		end
+		engagedAuto, link.autoOn = false, false
+		if reason then
+			warn("[Frost/Rage] Auto Use stopped: " .. reason)
+		end
+	end
+
+	local function engageAuto()
+		if engagedAuto then
+			return
+		end
+		engagedAuto, link.autoOn = true, true
+		print("[Frost/Rage] Auto Use engaged")
+	end
+
+	-- Weapon ladder: smallest configured range that still covers the distance wins.
+	local function weaponFor(distance)
+		local best = nil
+		for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
+			if distance <= weapon.range and (not best or weapon.range < best.range) then
+				best = weapon
+			end
+		end
+		return best
+	end
+
+	local function maxWeaponRange()
+		local value = 0
+		for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
+			value = math.max(value, weapon.range)
+		end
+		return value
+	end
+
+	local function findTool(name)
+		local character = player.Character
+		local tool = character and character:FindFirstChild(name)
+		if not (tool and tool:IsA("Tool")) then
+			local backpack = player:FindFirstChildOfClass("Backpack")
+			tool = backpack and backpack:FindFirstChild(name)
+		end
+		if tool and tool:IsA("Tool") then
+			return tool
+		end
+		return nil
+	end
+
+	local lastSwitch, missingWarned = 0, {}
+	-- true once the wanted tool is in the character's hand; otherwise starts equipping it and returns false
+	local function ensureEquipped(weapon)
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then
+			return false
+		end
+		local held = character:FindFirstChildOfClass("Tool")
+		if held and held.Name == weapon.name then
+			return true
+		end
+		local now = os.clock()
+		if now - lastSwitch < CONFIG.AutoUse.SwitchInterval then
+			return false
+		end
+		local tool = findTool(weapon.name)
+		if not tool then
+			if not missingWarned[weapon.name] then
+				missingWarned[weapon.name] = true
+				warn("[Frost/Rage] Auto Use: no tool named " .. weapon.name .. " in your backpack or hands")
+			end
+			return false
+		end
+		lastSwitch = now
+		humanoid:EquipTool(tool)
+		return false -- it is in the hand on a following frame; the loop below fires then
+	end
+
+	-- Runs continuously (not only while Auto Use is engaged) so it can pick engagement back up the moment all
+	-- three dependencies line up. While engaged: find the nearest alive marked target itself (link.pickMarked), pick
+	-- and equip the gun for that distance, then fire on Rapid Fire's own cooldown clock. It does not wait for
+	-- link.shot, because that is only written once a shot is already being handled.
+	local autoConn = RunService.Heartbeat:Connect(function()
+		if requestedAuto and not engagedAuto and dependenciesMet() then
+			engageAuto()
+		elseif engagedAuto and not dependenciesMet() then
+			disengageAuto("Silent Aim, Rapid Fire or Bullet Teleport was turned off")
+		end
+		if not engagedAuto then
+			return
+		end
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local pickMarked = link.pickMarked
+		if not root or type(pickMarked) ~= "function" then
+			return
+		end
+		local part = pickMarked(root.Position, maxWeaponRange())
+		if not part then
+			return
+		end
+		local tool
+		if CONFIG.AutoUse.SwitchWeapons then
+			local weapon = weaponFor((part.Position - root.Position).Magnitude)
+			if not weapon or not ensureEquipped(weapon) then
+				return
+			end
+			tool = equippedGun()
+			if not tool or tool.Name ~= weapon.name then
+				return
+			end
+		else
+			tool = equippedGun()
+			if not tool then
+				return
+			end
+		end
+		local base = baseCooldown(tool)
+		if not base or tool.Ammo.Value <= 0 or tool:GetAttribute("Reloading") == true then
+			return
+		end
+		local now = os.clock()
+		if now - lastActivate >= effectiveCooldown(base) then
+			lastActivate = now
+			tool:Activate()
+		end
+	end)
+
 	link.stopGun = function()
 		uninstallRapid()
 		setTeleport(false)
+		requestedAuto = false
+		disengageAuto()
+		if autoConn then
+			autoConn:Disconnect()
+			autoConn = nil
+		end
 	end
 
 	-- ====== controls ======
@@ -434,4 +638,39 @@ return function(ui, page, panelObj)
 	ui.checkbox(panel, "Teleport Debug Print", CONFIG.BulletTeleport.Debug, function(on)
 		CONFIG.BulletTeleport.Debug = on
 	end)
+
+	-- Auto Use: a player or several, set as Target, get shot at automatically once Silent Aim, Rapid Fire and
+	-- Bullet Teleport are all currently on (whatever bind mode armed each). Turning this checkbox on while a
+	-- dependency is still off just arms the request: it engages itself the moment all three line up, and
+	-- disengages the instant any one of them drops, without needing to be re-ticked.
+	ui.dropdown(panel, "Auto Use Target Source", { "Marked (Player List)", "Manual Usernames" },
+		CONFIG.AutoUse.UseMarkedStatus and "Marked (Player List)" or "Manual Usernames", function(v)
+			CONFIG.AutoUse.UseMarkedStatus = v == "Marked (Player List)"
+		end)
+	ui.textbox(panel, "Manual usernames, comma separated", function(text)
+		local names = {}
+		for name in text:gmatch("[^,]+") do
+			local trimmed = name:match("^%s*(.-)%s*$"):lower()
+			if trimmed ~= "" then names[trimmed] = true end
+		end
+		CONFIG.AutoUse.ManualNames = names
+	end)
+	ui.checkbox(panel, "Auto Use", false, function(on)
+		requestedAuto = on
+		if on then
+			if not dependenciesMet() then
+				warn("[Frost/Rage] Auto Use is waiting: turn on Silent Aim, Rapid Fire and Bullet Teleport first (any bind mode)")
+			end
+		else
+			disengageAuto()
+		end
+	end)
+	ui.checkbox(panel, "Auto Switch Weapons", CONFIG.AutoUse.SwitchWeapons, function(on)
+		CONFIG.AutoUse.SwitchWeapons = on
+	end)
+	for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
+		ui.slider(panel, weapon.name .. " Range", 10, 500, weapon.range, function(v)
+			weapon.range = v
+		end)
+	end
 end
