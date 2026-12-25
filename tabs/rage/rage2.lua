@@ -76,9 +76,6 @@ return function(ui, page, panelObj)
 			RateMultiplier = 2, MinInterval = 0.04, HoldToFire = false, IgnoreCooldownAttribute = false,
 			Burst = 1,      -- Activates per due check (1-4); the game's own handler may still reject extras in the same instant
 			Stats = false,  -- print Activates/s and ShootGun FireServer calls/s every 2 s
-			TailShots = 4,        -- once Ammo.Value <= this, shots are paced at TailInterval and Burst drops to 1 (0 = off). UNTUNED
-			TailInterval = 0.06,  -- seconds between shots inside the tail. UNTUNED
-			Trace = false,        -- print every Activate and every Ammo / Reloading / Cooldown change with os.clock() stamps
 		},
 		BulletTeleport = { Distance = 3, Debug = false },
 		AutoUse = {
@@ -148,73 +145,14 @@ return function(ui, page, panelObj)
 	end
 
 	local stat = { activations = 0, shots = 0 }
-
-	local function inTail(tool) -- the last few rounds of the magazine
-		local tail = CONFIG.RapidFire.TailShots
-		local ammo = tool:FindFirstChild("Ammo")
-		return tail > 0 and ammo ~= nil and ammo.Value <= tail
-	end
-
-	-- the interval between two of OUR Activates: the normal rapid interval, stretched inside the tail
-	local function shotInterval(tool, base)
-		local interval = effectiveCooldown(base)
-		if inTail(tool) then
-			interval = math.max(interval, CONFIG.RapidFire.TailInterval)
-		end
-		return interval
-	end
-
-	local function traceLine(tool, what, value) -- printed on a deferred thread so the print does not delay the shot
-		if CONFIG.RapidFire.Trace then
-			task.defer(print, ("[Frost/Rage] trace %.3f %s %s %s"):format(os.clock(), tool.Name, what, tostring(value)))
-		end
-	end
-
 	local function fireTool(tool) -- one place that fires: Rapid Fire hold-to-fire and Auto Use both use it
 		local count = math.clamp(math.floor(CONFIG.RapidFire.Burst), 1, 4)
-		if inTail(tool) then
-			count = 1 -- a burst in the tail can zero the ammo counter before the server has confirmed the earlier shots
-		end
 		for _ = 1, count do
 			if tool.Ammo.Value <= 0 then
 				break
 			end
 			stat.activations += 1
-			if CONFIG.RapidFire.Trace then
-				traceLine(tool, "Activate", ("ammo=%s reloading=%s cooldownAttr=%s"):format(
-					tostring(tool.Ammo.Value), tostring(tool:GetAttribute("Reloading")), tostring(tool:GetAttribute("Cooldown"))))
-			end
 			tool:Activate()
-		end
-	end
-
-	-- Trace only: logs the replicated state changes of every gun, one set of listeners per tool.
-	local traced = setmetatable({}, { __mode = "k" })
-	local function traceTool(tool)
-		local current = rapid
-		if not current or traced[tool] or not tool:IsA("Tool") then
-			return
-		end
-		local ammo = tool:FindFirstChild("Ammo")
-		if not ammo then
-			return
-		end
-		traced[tool] = true
-		table.insert(current.connections, ammo.Changed:Connect(function(value) traceLine(tool, "Ammo", value) end))
-		table.insert(current.connections, tool:GetAttributeChangedSignal("Reloading"):Connect(function()
-			traceLine(tool, "Reloading", tool:GetAttribute("Reloading"))
-		end))
-		table.insert(current.connections, tool:GetAttributeChangedSignal("Cooldown"):Connect(function()
-			traceLine(tool, "Cooldown", tool:GetAttribute("Cooldown"))
-		end))
-	end
-	local function traceAll()
-		for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
-			if container then
-				for _, child in ipairs(container:GetChildren()) do
-					traceTool(child)
-				end
-			end
 		end
 	end
 
@@ -315,7 +253,6 @@ return function(ui, page, panelObj)
 		end
 		table.clear(patched)
 		table.clear(scannedTools)
-		table.clear(traced)
 	end
 
 	local function installRapid()
@@ -364,7 +301,7 @@ return function(ui, page, panelObj)
 				return
 			end
 			local now = os.clock()
-			if now - lastActivate >= shotInterval(tool, base) then
+			if now - lastActivate >= effectiveCooldown(base) then
 				lastActivate = now
 				fireTool(tool)
 			end
@@ -389,9 +326,6 @@ return function(ui, page, panelObj)
 			while rapid == current do
 				if canPatch then
 					pcall(scanTools)
-				end
-				if CONFIG.RapidFire.Trace then
-					pcall(traceAll)
 				end
 				task.wait(1)
 			end
@@ -1096,7 +1030,7 @@ return function(ui, page, panelObj)
 		if not base or tool.Ammo.Value <= 0 or tool:GetAttribute("Reloading") == true then
 			return
 		end
-		if now - lastActivate >= shotInterval(tool, base) then
+		if now - lastActivate >= effectiveCooldown(base) then
 			lastActivate = now
 			fireTool(tool)
 		end
@@ -1523,11 +1457,6 @@ return function(ui, page, panelObj)
 		if rapid then applyCooldowns() end
 	end)
 	ui.slider(rapidPop.content, "Shots Per Check (burst)", 1, 4, CONFIG.RapidFire.Burst, function(v) CONFIG.RapidFire.Burst = v end)
-	ui.slider(rapidPop.content, "Tail Shots (0 = off)", 0, 8, CONFIG.RapidFire.TailShots, function(v) CONFIG.RapidFire.TailShots = v end)
-	ui.slider(rapidPop.content, "Tail Interval (ms)", 10, 300, math.floor(CONFIG.RapidFire.TailInterval * 1000 + 0.5), function(v)
-		CONFIG.RapidFire.TailInterval = v / 1000
-	end)
-	ui.checkbox(rapidPop.content, "Trace Ammo (print)", CONFIG.RapidFire.Trace, function(on) CONFIG.RapidFire.Trace = on end)
 	ui.checkbox(rapidPop.content, "Print Fire Rate (2 s)", CONFIG.RapidFire.Stats, function(on) CONFIG.RapidFire.Stats = on end)
 	ui.checkbox(rapidPop.content, "Hold To Fire", CONFIG.RapidFire.HoldToFire, function(on) CONFIG.RapidFire.HoldToFire = on end)
 	ui.checkbox(rapidPop.content, "Clear Cooldown Attribute", CONFIG.RapidFire.IgnoreCooldownAttribute, function(on)
