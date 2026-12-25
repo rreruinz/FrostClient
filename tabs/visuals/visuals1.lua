@@ -13,6 +13,10 @@
 	  * Turning "ESP Enabled" off (or unloading the menu, which switches every checkbox off) destroys every
 	    instance this file made.
 
+	Anti-flicker (far players): boxes are clamped to a 4px minimum instead of being dropped, 1px jitter on small
+	boxes is ignored, entries are held for 0.25s when limbs stream out, the max-distance cutoff and the visibility
+	color have hysteresis, and the loop runs right after the camera updates (BindToRenderStep).
+
 	Shared state (getgenv().FROST_VIS) is also read by visuals2.lua:
 	  Colors, Filter, MaxDistance, StatusOverride, TeamCheck, ColorMode, RainbowSpeed, Saved, MainFrame,
 	  UiHidden(), Status(plr), StatusColor(plr, fallback), PlayerColor(plr, base), Passes(plr)
@@ -931,7 +935,7 @@ return function(ui, page, panel)
 	end
 
 	local function newEntry(plr)
-		local e = { plr = plr, visible = false, nextParts = 0, vis = false, visAt = 0 }
+		local e = { plr = plr, visible = false, nextParts = 0, vis = false, visAt = 0, visFlip = 0, seenAt = 0 }
 		e.root = new("Frame", { Name = plr.Name, BackgroundTransparency = 1, BorderSizePixel = 0,
 			Size = UDim2.fromScale(1, 1), Visible = false }, holder)
 		local r = e.root
@@ -969,13 +973,21 @@ return function(ui, page, panel)
 	local function hideEntry(e)
 		if not e.visible then return end
 		e.visible = false
+		e.rect = nil
 		e.root.Visible = false
 		if e.hl then e.hl.Enabled = false end
 	end
 
+	-- brief gaps (limbs streaming out at range, box too small to project) keep the last frame for a moment
+	-- instead of blinking the whole entry off and on
+	local function soft(e)
+		if e.visible and os.clock() - (e.seenAt or 0) < 0.25 then return end
+		hideEntry(e)
+	end
+
 	local function bindCharacter(e, char)
 		e.char, e.hrp, e.hum, e.head, e.parts, e.nextParts = char, nil, nil, nil, nil, 0
-		e.vis, e.visAt = false, 0
+		e.vis, e.visAt, e.visFlip, e.rect = false, 0, 0, nil
 		if e.hl then e.hl.Adornee = char end
 	end
 
@@ -990,7 +1002,8 @@ return function(ui, page, panel)
 		e.nextParts = os.clock() + CFG.PartRefresh
 	end
 
-	-- screen rectangle (x, y, w, h) of a player, or nil when it cannot be projected
+	-- screen rectangle (x, y, w, h) of a player, or nil when it cannot be projected.
+	-- Small (far) boxes are clamped to 4px instead of being dropped, so they do not blink in and out.
 	local function computeBox(e, cam, rootPos)
 		local rp = cam:WorldToViewportPoint(rootPos)
 		if rp.Z <= 0 then return nil end
@@ -1015,16 +1028,15 @@ return function(ui, page, panel)
 			end
 			if count > 0 then
 				local w, h = maxX - minX, maxY - minY
-				if w < 2 or h < 2 then return nil end
-				return math.floor(minX + 0.5), math.floor(minY + 0.5), math.floor(w + 0.5), math.floor(h + 0.5)
+				return math.floor(minX + 0.5), math.floor(minY + 0.5),
+					math.max(math.floor(w + 0.5), 4), math.max(math.floor(h + 0.5), 4)
 			end
 		end
 		local top = cam:WorldToViewportPoint(rootPos + Vector3.new(0, CFG.StaticTop, 0))
 		local bot = cam:WorldToViewportPoint(rootPos - Vector3.new(0, CFG.StaticBottom, 0))
 		if top.Z <= 0 or bot.Z <= 0 then return nil end
-		local h = math.abs(bot.Y - top.Y)
-		local w = h * 0.55
-		if w < 2 or h < 2 then return nil end
+		local h = math.max(math.abs(bot.Y - top.Y), 4)
+		local w = math.max(h * 0.55, 4)
 		return math.floor(rp.X - w / 2 + 0.5), math.floor(math.min(top.Y, bot.Y) + 0.5), math.floor(w + 0.5), math.floor(h + 0.5)
 	end
 
@@ -1061,24 +1073,44 @@ return function(ui, page, panel)
 		if not (e.hrp and e.hrp.Parent == char) then e.hrp = char:FindFirstChild("HumanoidRootPart") end
 		if not (e.hum and e.hum.Parent == char) then e.hum = char:FindFirstChildOfClass("Humanoid") end
 		local hrp, hum = e.hrp, e.hum
-		if not hrp or not hum or hum.Health <= 0 then return hideEntry(e) end
+		if not hrp or not hum then return soft(e) end
+		if hum.Health <= 0 then return hideEntry(e) end
 
 		local rootPos = hrp.Position
 		local dist = (camPos - rootPos).Magnitude
-		if S.MaxDistance > 0 and dist > S.MaxDistance then return hideEntry(e) end
+		if S.MaxDistance > 0 then
+			local lim = e.visible and S.MaxDistance + 10 or S.MaxDistance -- hysteresis at the cutoff
+			if dist > lim then return hideEntry(e) end
+		end
 		local x, y, w, h = computeBox(e, cam, rootPos)
-		if not x then return hideEntry(e) end
+		if not x then return soft(e) end
 		if x + w < 0 or y + h < 0 or x > vp.X or y > vp.Y then return hideEntry(e) end
+
+		-- ignore 1px jitter on small (far) boxes
+		local p = e.rect
+		if p and h < 80 and math.abs(x - p[1]) <= 1 and math.abs(y - p[2]) <= 1
+			and math.abs(w - p[3]) <= 1 and math.abs(h - p[4]) <= 1 then
+			x, y, w, h = p[1], p[2], p[3], p[4]
+		else
+			e.rect = { x, y, w, h }
+		end
+		e.seenAt = os.clock()
 
 		e.visible = true
 		e.root.Visible = true
 		local override = V.StatusColor(plr, nil) -- nil unless Friendly / Target (and override is on)
 
-		-- visibility (throttled): head or root in line of sight
+		-- visibility (throttled): head or root in line of sight; a change must repeat 3 checks to count
 		if S.VisColors and os.clock() >= e.visAt then
 			e.visAt = os.clock() + CFG.VisInterval
 			if not (e.head and e.head.Parent == char) then e.head = char:FindFirstChild("Head") end
-			e.vis = (e.head ~= nil and lineOfSight(camPos, e.head.Position, char)) or lineOfSight(camPos, rootPos, char)
+			local now = (e.head ~= nil and lineOfSight(camPos, e.head.Position, char)) or lineOfSight(camPos, rootPos, char)
+			if now == e.vis then
+				e.visFlip = 0
+			else
+				e.visFlip = (e.visFlip or 0) + 1
+				if e.visFlip >= 3 then e.vis, e.visFlip = now, 0 end
+			end
 		end
 
 		-- box + fill
@@ -1228,7 +1260,7 @@ return function(ui, page, panel)
 
 	local function step()
 		local cam = Workspace.CurrentCamera
-		if not cam then return end
+		if not cam or not holder then return end
 		if not (S.Enabled and V.UiHidden()) then
 			if holder.Enabled then
 				holder.Enabled = false
@@ -1268,10 +1300,12 @@ return function(ui, page, panel)
 		for _, plr in ipairs(Players:GetPlayers()) do addEntry(plr) end
 		conns[#conns + 1] = Players.PlayerAdded:Connect(addEntry)
 		conns[#conns + 1] = Players.PlayerRemoving:Connect(removeEntry)
-		conns[#conns + 1] = RunService.RenderStepped:Connect(step)
+		-- runs right after the camera has updated for the frame, so boxes do not lag a frame behind
+		RunService:BindToRenderStep("FrostESP", Enum.RenderPriority.Camera.Value + 1, step)
 	end
 
 	local function stop()
+		pcall(RunService.UnbindFromRenderStep, RunService, "FrostESP")
 		running = false
 		for _, c in ipairs(conns) do c:Disconnect() end
 		table.clear(conns)
