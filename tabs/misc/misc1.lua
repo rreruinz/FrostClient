@@ -14,7 +14,7 @@ local player = Players.LocalPlayer
 --
 -- Checkmark / mode behaviour (features that have a key):
 --   checkmark off            : nothing runs, the key does nothing
---   checkmark on + Toggle    : key switches the module on/off, starts off (default)
+--   checkmark on + Toggle    : the key flips the checkmark (the menu does this), module runs while it is on (default)
 --   checkmark on + Hold      : runs only while the key is held
 --   checkmark on + Always    : runs whenever the checkmark is on, the key does nothing
 -- Features without a key simply run while the checkmark is on.
@@ -419,9 +419,8 @@ M = function(ui, page, side, caption)
 		if not f.on then return false end
 		if not f.def.key then return true end
 		syncMode(f)
-		if f.mode == "Always" then return true end
 		if f.mode == "Hold" then return f.held end
-		return f.toggled
+		return true -- Toggle / Always: the menu itself flips the checkmark, so on means active
 	end
 
 	local lastChar
@@ -505,21 +504,21 @@ M = function(ui, page, side, caption)
 		h:SetAttribute("Id", page.frame.Name .. "/" .. d.name)
 		local bind
 		if d.key then
+			-- A bind WITHOUT `press` is a normal menu bind: it gets the Hold/Toggle/Always picker and is listed in
+			-- the Keybinds panel (keybind.lua skips every bind that has `press`). Only one-shot features need it.
 			bind = {
 				key = d.key, mode = d.mode or "Toggle",
 				onHold = function(down) f.held = f.on and down end,
-				press = function()
+			}
+			if d.press then -- one-shot features (Dash, Click TP) fire on the key
+				bind.press = function()
 					if not f.on then return end -- checkmark off: the key does nothing
 					syncMode(f)
-					if f.mode == "Always" then return end -- Always: the key does nothing
-					if d.press then -- one-shot features (Dash, Click TP) fire on the key
-						local ok, e = pcall(d.press, f, getChar())
-						if not ok then warnOnce(f, e) end
-					elseif f.mode == "Toggle" then
-						f.toggled = not f.toggled
-					end
-				end,
-			}
+					if f.mode == "Always" then return end
+					local ok, e = pcall(d.press, f, getChar())
+					if not ok then warnOnce(f, e) end
+				end
+			end
 		end
 		ui.checkbox(h, d.name, false, function(on)
 			f.on = on
