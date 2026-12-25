@@ -1,6 +1,7 @@
 --[[
     Frost Client - Rage tab, LEFT panel (tabs/rage/rage1.lua)
-    Silent Aim: aim redirection through GunHandler.GetAim / Trace / ViewData, FOV circle, friends mode, ragdoll filter.
+    Silent Aim: aim redirection through GunHandler.GetAim / Trace / ViewData, FOV circle, friends mode, ragdoll filter,
+    and target movement prediction (velocity measured from position deltas, lead = manual + share of ping).
     The right panel (rage2.lua) reads link.shot, which the GetAim wrapper below publishes.
 
     Cross-file contract on getgenv().FrostRage (shared with rage2.lua's Auto Use feature):
@@ -14,21 +15,33 @@
       link.pickMarked(origin, range) - set here while Silent Aim is installed (nil otherwise): nearest alive,
                            targetable, in-range player from link.getTargets(), as a part, ignoring FOV. rage2.lua
                            calls it to find the Auto Use target BEFORE any gun is equipped or fired.
+      link.predictPosition(part, extraLead) - set here while installed: part position + tracked velocity * lead.
+      link.velocityOf(part) - set here while installed: smoothed velocity (Vector3, zero if unknown). rage2.lua reads
+                           it to project the target distance for weapon choice.
+      link.shot         - { part, time, position }; position is the predicted aim point. Written by the GetAim
+                           wrapper, read by the ViewData wrapper and by rage2.lua.
     When link.autoOn is true and link.getTargets() returns at least one targetable, in-range player, Silent Aim
     locks onto the nearest such player regardless of the FOV radius or cursor position (Auto Use's whole point is
     that you don't have to aim). It falls back to the normal FOV-based pick (pickInFov) when no marked target is
     targetable or in range right now, so Silent Aim keeps working as before if Auto Use's target list is empty.
 
+    Prediction: velocity comes from HumanoidRootPart position deltas sampled each Heartbeat and smoothed with a
+    frame-rate-independent filter. AssemblyLinearVelocity is NOT used for other players because games commonly
+    spoof or zero it. Teleport-sized samples (> ResetSpeed) and stale samples (> 0.5 s gap) reset the track.
+
     Game-specific names carried over from the supplied script (not re-measured here):
       ReplicatedStorage.Modules.GunHandler (GetAim, Trace, ViewData, CastBullet)
       ReplicatedStorage.MainModule (CheckTeam, Ignored)
       tool children Ammo / Damage / Range, character BodyEffects "K.O" / "Dead"
+    Not measured: Stats.Network.ServerStatsItem["Data Ping"] (standard Roblox stat; pcall-guarded, a miss means
+    ping adds nothing), and whether the server rejects hit positions far from the hit part.
 ]]
 return function(ui, page, panelObj)
 	local Players = game:GetService("Players")
 	local UserInputService = game:GetService("UserInputService")
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local RunService = game:GetService("RunService")
+	local Stats = game:GetService("Stats")
 
 	local env = getgenv()
 	local link = env.FrostRage
@@ -39,9 +52,11 @@ return function(ui, page, panelObj)
 	if link.stopAim then
 		pcall(link.stopAim)
 	end
-	link.shot = nil -- { part, time }; written by the GetAim wrapper, read by the ViewData wrapper and by rage2.lua
+	link.shot = nil -- { part, time, position }; written by the GetAim wrapper, read by the ViewData wrapper and by rage2.lua
 	link.aimOn = false -- Auto Use dependency flag; set true/false below as Silent Aim is installed/uninstalled
 	link.pickMarked = nil -- set in install(), cleared in uninstall()
+	link.predictPosition = nil -- set in install(), cleared in uninstall()
+	link.velocityOf = nil -- set in install(), cleared in uninstall()
 
 	local player = Players.LocalPlayer
 
@@ -68,11 +83,102 @@ return function(ui, page, panelObj)
 			AttributeNames = {},         -- unknown for this game, unset: character attributes that are true while ragdolled
 			BodyEffectNames = {},        -- unknown for this game, unset: BoolValues under BodyEffects that are true while ragdolled
 		},
+		Prediction = {
+			Enabled = true,
+			LeadTime = 0.05,        -- seconds added on top of the ping share
+			UsePing = true,
+			PingFactor = 0.5,       -- share of "Data Ping" added to the lead (one-way estimate)
+			MaxLead = 0.35,         -- seconds; total lead never exceeds this
+			MaxOffset = 25,         -- studs; predicted offset never exceeds this
+			IgnoreVertical = true,  -- a jumping or falling target does not drag the aim point up or down
+			SmoothingTime = 0.08,   -- seconds; time constant of the velocity filter
+			MinSpeed = 1,           -- studs/s; slower targets are treated as standing still
+			ResetSpeed = 150,       -- studs/s; a faster sample is a teleport and resets the track
+		},
 	}
 
 	local session = nil -- non-nil while the hooks are installed
 	local GunHandler, MainModule, original
 	local friendCache, friendPending = {}, {}
+
+	-- ====== target velocity tracking (position deltas, not AssemblyLinearVelocity) ======
+	local tracks = setmetatable({}, { __mode = "k" }) -- [character] = { part, pos, t, vel }
+	local pingSeconds, pingStamp = 0, 0
+
+	local function refreshPing(now)
+		if now - pingStamp < 0.5 then
+			return
+		end
+		pingStamp = now
+		local ok, value = pcall(function()
+			return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+		end)
+		if ok and type(value) == "number" and value == value and value >= 0 then
+			pingSeconds = value / 1000
+		end
+	end
+
+	local function updateTracks(now)
+		refreshPing(now)
+		local cfg = CONFIG.Prediction
+		local tau = math.max(cfg.SmoothingTime, 0.001)
+		for _, other in ipairs(Players:GetPlayers()) do
+			local character = other ~= player and other.Character or nil
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local position = root.Position
+				local track = tracks[character]
+				if track and track.part == root then
+					local dt = now - track.t
+					if dt > 1e-4 then
+						if dt > 0.5 then
+							track.vel = Vector3.zero
+						else
+							local sample = (position - track.pos) / dt
+							if sample.Magnitude > cfg.ResetSpeed then
+								track.vel = Vector3.zero
+							else
+								track.vel = track.vel:Lerp(sample, 1 - math.exp(-dt / tau))
+							end
+						end
+						track.pos, track.t = position, now
+					end
+				else
+					tracks[character] = { part = root, pos = position, t = now, vel = Vector3.zero }
+				end
+			end
+		end
+	end
+
+	local function velocityOf(part)
+		local track = part and tracks[part.Parent]
+		return track and track.vel or Vector3.zero
+	end
+
+	local function predictPosition(part, extraLead)
+		local position = part.Position
+		local cfg = CONFIG.Prediction
+		if not cfg.Enabled then
+			return position
+		end
+		local velocity = velocityOf(part)
+		if cfg.IgnoreVertical then
+			velocity = Vector3.new(velocity.X, 0, velocity.Z)
+		end
+		if velocity.Magnitude < cfg.MinSpeed then
+			return position
+		end
+		local lead = cfg.LeadTime + (extraLead or 0)
+		if cfg.UsePing then
+			lead += pingSeconds * cfg.PingFactor
+		end
+		lead = math.clamp(lead, 0, cfg.MaxLead)
+		local offset = velocity * lead
+		if offset.Magnitude > cfg.MaxOffset then
+			offset = offset.Unit * cfg.MaxOffset
+		end
+		return position + offset
+	end
 
 	-- ====== game queries ======
 	local function equippedGun()
@@ -308,9 +414,10 @@ return function(ui, page, panelObj)
 		if tool and typeof(origin) == "Vector3" then
 			local part = pickTarget(origin, weaponRange(tool))
 			if part then
-				local delta = part.Position - origin
+				local aim = predictPosition(part)
+				local delta = aim - origin
 				if delta.Magnitude > 0.001 then
-					link.shot = { part = part, time = os.clock() }
+					link.shot = { part = part, time = os.clock(), position = aim }
 					return delta.Unit, delta.Magnitude
 				end
 			end
@@ -325,9 +432,10 @@ return function(ui, page, panelObj)
 			if typeof(origin) == "Vector3" then
 				local part = pickTarget(origin, CONFIG.MaxDistance or tonumber(self.Range) or 200)
 				if part then
+					local aim = predictPosition(part)
 					local normal = Vector3.new(0, 1, 0)
-					self.AimPosition, self.Hit, self.Normal, self.AimLockPart = part.Position, part, normal, nil
-					return part.Position, part, normal
+					self.AimPosition, self.Hit, self.Normal, self.AimLockPart = aim, part, normal, nil
+					return aim, part, normal
 				end
 			end
 		end
@@ -339,9 +447,10 @@ return function(ui, page, panelObj)
 		local shot = link.shot
 		if session and data and shot and shot.part.Parent and os.clock() - shot.time < 0.25 then
 			local rayOrigin = data[2]
-			local delta = shot.part.Position - rayOrigin
+			local aim = shot.position or shot.part.Position
+			local delta = aim - rayOrigin
 			if delta.Magnitude > 0.001 then
-				return { data[1], rayOrigin, delta.Unit, shot.part.Position }
+				return { data[1], rayOrigin, delta.Unit, aim }
 			end
 		end
 		return data
@@ -440,6 +549,8 @@ return function(ui, page, panelObj)
 		session = nil
 		link.aimOn = false -- Auto Use (rage2.lua) depends on this; must drop the moment Silent Aim stops
 		link.pickMarked = nil
+		link.predictPosition = nil
+		link.velocityOf = nil
 		for _, connection in ipairs(current.connections) do
 			connection:Disconnect()
 		end
@@ -448,6 +559,7 @@ return function(ui, page, panelObj)
 		if GunHandler.Trace == wrappedTrace then GunHandler.Trace = original.Trace end
 		if GunHandler.ViewData == wrappedViewData then GunHandler.ViewData = original.ViewData end
 		link.shot = nil
+		table.clear(tracks)
 	end
 
 	local function install()
@@ -484,6 +596,10 @@ return function(ui, page, panelObj)
 			current.circle.update(fovCenter(camera), fov.Radius, visible)
 		end))
 
+		table.insert(current.connections, RunService.Heartbeat:Connect(function()
+			updateTracks(os.clock())
+		end))
+
 		task.spawn(function()
 			while session == current do
 				if CONFIG.FriendsMode then
@@ -497,6 +613,8 @@ return function(ui, page, panelObj)
 			end
 		end)
 		link.pickMarked = pickMarked
+		link.predictPosition = predictPosition
+		link.velocityOf = velocityOf
 		link.aimOn = true -- Auto Use (rage2.lua) can now count Silent Aim as "on"
 		return true
 	end
@@ -971,6 +1089,18 @@ return function(ui, page, panelObj)
 	ui.checkbox(panel, "Ignore Ragdolled", CONFIG.IgnoreRagdolled, function(on) CONFIG.IgnoreRagdolled = on end)
 	ui.slider(panel, "Max Distance (0 = gun range)", 0, 5000, 0, function(v)
 		CONFIG.MaxDistance = v > 0 and v or nil
+	end)
+
+	ui.checkbox(panel, "Prediction", CONFIG.Prediction.Enabled, function(on) CONFIG.Prediction.Enabled = on end)
+	ui.slider(panel, "Prediction Lead (ms)", 0, 300, math.floor(CONFIG.Prediction.LeadTime * 1000 + 0.5), function(v)
+		CONFIG.Prediction.LeadTime = v / 1000
+	end)
+	ui.checkbox(panel, "Prediction Adds Ping", CONFIG.Prediction.UsePing, function(on) CONFIG.Prediction.UsePing = on end)
+	ui.checkbox(panel, "Prediction Ignores Vertical", CONFIG.Prediction.IgnoreVertical, function(on)
+		CONFIG.Prediction.IgnoreVertical = on
+	end)
+	ui.slider(panel, "Prediction Max Offset (studs)", 2, 60, CONFIG.Prediction.MaxOffset, function(v)
+		CONFIG.Prediction.MaxOffset = v
 	end)
 
 	ui.slider(panel, "FOV Radius", 20, 600, CONFIG.FOV.Radius, function(v) CONFIG.FOV.Radius = v end)
