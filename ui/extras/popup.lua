@@ -17,18 +17,33 @@ local AUTO_DECLINE = 30 -- seconds before the popup closes itself as "No"
 local FLAG = "FrostPopupOpen"
 
 -- ====== GUARDS ======
+local function say(msg) print("[Frost popup] " .. msg) end -- every early exit says why, so a missing popup is explained
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local player = Players.LocalPlayer
+while not player do
+    task.wait()
+    player = Players.LocalPlayer
+end
 local playerGui = player:WaitForChild("PlayerGui")
 local env = (getgenv and getgenv()) or _G
+
+-- the screen can live in gethui() (most executors) or PlayerGui; the same one is used to look for the menu
+local okHui, hui = pcall(function() return gethui and gethui() end)
+local guiParent = (okHui and typeof(hui) == "Instance") and hui or playerGui
 
 if MAIN_URL == "" then
     return warn("Frost popup: MAIN_URL is not set, nothing to load")
 end
-if env[FLAG] then return end -- already showing
-if playerGui:FindFirstChild("FrostClient") then return end -- menu is already loaded in this server
-env[FLAG] = true
+-- the flag holds a timestamp, so one left behind by a crashed run cannot block the popup for good
+local started = env[FLAG]
+if type(started) == "number" and os.clock() - started < AUTO_DECLINE + 10 then
+    return say("already showing, skipped")
+end
+if playerGui:FindFirstChild("FrostClient") or guiParent:FindFirstChild("FrostClient") then
+    return say("the menu is already loaded in this server, not asking")
+end
+env[FLAG] = os.clock()
 
 -- ====== THEME (same values as the menu's Dark theme) ======
 local C = {
@@ -194,7 +209,19 @@ task.spawn(function()
     end
 end)
 
-gui.Parent = playerGui
+pcall(function()
+    if syn and syn.protect_gui then syn.protect_gui(gui) end
+end)
+gui.Parent = guiParent
+say("shown in " .. guiParent:GetFullName())
+-- some games wipe unknown screens: put it back while the popup is still open
+task.spawn(function()
+    while gui.Parent ~= nil or env[FLAG] ~= nil do
+        if env[FLAG] == nil then break end
+        if gui.Parent == nil then gui.Parent = guiParent end
+        task.wait(0.5)
+    end
+end)
 
 tween(card, { GroupTransparency = 0 }, 0.25)
 tween(cardScale, { Scale = 1 }, 0.4, BACK)
