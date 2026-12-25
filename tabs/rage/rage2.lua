@@ -4,8 +4,8 @@
     and Auto Use (auto-fires at marked targets without you having to aim).
 
     Cross-file contract on getgenv().FrostRage (shared with rage1.lua's Silent Aim):
-      link.shot         - { part, time }; written by rage1.lua's GetAim wrapper, read here for Auto Use firing
-                           and by rewriteShot below for Bullet Teleport. Already existed before Auto Use.
+      link.shot         - { part, time, position }; written by rage1.lua's GetAim wrapper, read here by rewriteShot
+                           for Bullet Teleport. position is the predicted aim point.
       link.aimOn        - read here: true while rage1.lua's Silent Aim is installed. One of Auto Use's three
                            "must be on" dependencies.
       link.autoOn       - set here: true only while Auto Use is actually engaged (requested AND Silent Aim,
@@ -14,6 +14,9 @@
       link.getTargets() - set here: returns an array of Player instances currently marked as Auto Use targets,
                            from either the Player List's "Target" status (env.FROST_PLAYER_STATUS, written by
                            ui/players/playerlist.lua) or a manual username list typed into this panel.
+      link.pickMarked(origin, range) - read here (set by rage1.lua): nearest alive marked target part.
+      link.velocityOf(part) - read here (set by rage1.lua): smoothed target velocity, used to project the target
+                           distance for weapon choice. Missing = treated as zero velocity.
 
     Auto Use's gating: engaging is NOT tied to the Auto Use checkbox alone (ui.checkbox gives tab scripts no way
     to un-tick a checkbox from the outside), so the checkbox only records what the user wants ("requested"). A
@@ -28,6 +31,13 @@
     Beyond the largest range nothing is equipped or fired. A target that dies drops out of the pick, so the next
     nearest live marked player (or none) decides. Equipping uses Humanoid:EquipTool, at most once per SwitchInterval.
     The ranges are the user's numbers and are sliders below; the guns' own Range values were not measured here.
+
+    Predictive weapon choice: the gun is picked for the distance after a Lookahead window (target velocity minus
+    your own velocity), but only if that gun already covers the CURRENT distance, so a closing target switches down
+    as it enters range and a retreating target pre-switches up without ever leaving a gap where nothing can hit.
+    The held gun keeps Hysteresis extra studs of reach so a target hovering on a border does not flap the guns.
+    With SkipEmpty, guns with no ammo or mid-reload are skipped for the next gun that covers the distance. Not
+    measured: whether swapping away from a reloading gun cancels the reload in this game (hence the checkbox).
 
     Game-specific names carried over from the supplied script (not re-measured here):
       GunHandler.GetCanShoot; tool children ShootingCooldown / Ammo; tool attributes "Cooldown" / "Reloading";
@@ -69,7 +79,10 @@ return function(ui, page, panelObj)
 			UseMarkedStatus = true, -- true = pull targets from the Player List's "Target" status; false = manual usernames below
 			ManualNames = {},       -- set [lowercased username] = true, filled from the textbox below
 			SwitchWeapons = true,   -- false = fire whatever gun is already equipped, no range ladder
-			SwitchInterval = 0.3,   -- seconds between equip attempts, so a target on a border can't flap guns
+			SwitchInterval = 0.15,  -- seconds between equip attempts, so a target on a border can't flap guns
+			Lookahead = 0.3,        -- seconds ahead the gun choice looks (roughly the equip delay)
+			Hysteresis = 5,         -- studs of extra reach the held gun keeps, so border distances don't flap
+			SkipEmpty = true,       -- skip guns with no ammo or mid-reload and fall to the next one that covers the distance
 			Weapons = {             -- tool names include the brackets; ranges in studs, smallest covering range wins
 				{ name = "[TacticalShotgun]", range = 65 },
 				{ name = "[Double-Barrel SG]", range = 95 },
@@ -416,17 +429,6 @@ return function(ui, page, panelObj)
 		print("[Frost/Rage] Auto Use engaged")
 	end
 
-	-- Weapon ladder: smallest configured range that still covers the distance wins.
-	local function weaponFor(distance)
-		local best = nil
-		for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
-			if distance <= weapon.range and (not best or weapon.range < best.range) then
-				best = weapon
-			end
-		end
-		return best
-	end
-
 	local function maxWeaponRange()
 		local value = 0
 		for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
@@ -446,6 +448,45 @@ return function(ui, page, panelObj)
 			return tool
 		end
 		return nil
+	end
+
+	local function toolUsable(tool)
+		if not tool then
+			return false
+		end
+		local ammo = tool:FindFirstChild("Ammo")
+		return ammo ~= nil and ammo.Value > 0 and tool:GetAttribute("Reloading") ~= true
+	end
+
+	-- Weapon ladder: smallest configured range that still covers the distance wins; the held gun gets Hysteresis
+	-- extra studs so a border distance does not flap. With SkipEmpty, an empty or reloading gun is skipped.
+	local function weaponFor(distance, heldName)
+		local list = table.clone(CONFIG.AutoUse.Weapons)
+		table.sort(list, function(a, b) return a.range < b.range end)
+		local bonus = CONFIG.AutoUse.Hysteresis
+		for _, weapon in ipairs(list) do
+			local reach = weapon.range + (weapon.name == heldName and bonus or 0)
+			if distance <= reach and (not CONFIG.AutoUse.SkipEmpty or toolUsable(findTool(weapon.name))) then
+				return weapon
+			end
+		end
+		return nil
+	end
+
+	-- Choose by the projected distance, but only if that gun already covers the current distance.
+	local function chooseWeapon(root, part, heldName)
+		local offset = part.Position - root.Position
+		local current = offset.Magnitude
+		local velocityOf = link.velocityOf
+		local targetVelocity = type(velocityOf) == "function" and velocityOf(part) or Vector3.zero
+		local relative = targetVelocity - root.AssemblyLinearVelocity -- own velocity is locally simulated, so it is reliable
+		local future = (offset + relative * CONFIG.AutoUse.Lookahead).Magnitude
+		local bonus = CONFIG.AutoUse.Hysteresis
+		local weapon = weaponFor(future, heldName)
+		if weapon and current <= weapon.range + (weapon.name == heldName and bonus or 0) then
+			return weapon
+		end
+		return weaponFor(current, heldName)
 	end
 
 	local lastSwitch, missingWarned = 0, {}
@@ -502,7 +543,8 @@ return function(ui, page, panelObj)
 		end
 		local tool
 		if CONFIG.AutoUse.SwitchWeapons then
-			local weapon = weaponFor((part.Position - root.Position).Magnitude)
+			local held = character:FindFirstChildOfClass("Tool")
+			local weapon = chooseWeapon(root, part, held and held.Name)
 			if not weapon or not ensureEquipped(weapon) then
 				return
 			end
@@ -667,6 +709,16 @@ return function(ui, page, panelObj)
 	end)
 	ui.checkbox(panel, "Auto Switch Weapons", CONFIG.AutoUse.SwitchWeapons, function(on)
 		CONFIG.AutoUse.SwitchWeapons = on
+	end)
+	ui.checkbox(panel, "Skip Empty / Reloading Guns", CONFIG.AutoUse.SkipEmpty, function(on) CONFIG.AutoUse.SkipEmpty = on end)
+	ui.slider(panel, "Weapon Lookahead (ms)", 0, 1000, math.floor(CONFIG.AutoUse.Lookahead * 1000 + 0.5), function(v)
+		CONFIG.AutoUse.Lookahead = v / 1000
+	end)
+	ui.slider(panel, "Weapon Switch Hysteresis", 0, 30, CONFIG.AutoUse.Hysteresis, function(v)
+		CONFIG.AutoUse.Hysteresis = v
+	end)
+	ui.slider(panel, "Weapon Switch Interval (ms)", 50, 600, math.floor(CONFIG.AutoUse.SwitchInterval * 1000 + 0.5), function(v)
+		CONFIG.AutoUse.SwitchInterval = v / 1000
 	end)
 	for _, weapon in ipairs(CONFIG.AutoUse.Weapons) do
 		ui.slider(panel, weapon.name .. " Range", 10, 500, weapon.range, function(v)
