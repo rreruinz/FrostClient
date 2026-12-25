@@ -354,6 +354,14 @@ return function(ui, page, panelObj)
 		local cfg = CONFIG.BulletTeleport
 		if args[1] == "ShootGun" then
 			stat.shots += 1
+			if CONFIG.RapidFire.Stats then -- TEMPORARY diagnostic (remove with the fix): when each ShootGun leaves the client
+				local stamp = os.clock()
+				task.defer(function()
+					local gun = equippedGun()
+					print(string.format("[Frost/Rage] sent %.3f %s ammo=%s", stamp, gun and gun.Name or "?",
+						gun and tostring(gun.Ammo.Value) or "?"))
+				end)
+			end
 		end
 		local shot = link.shot
 		if not (shot and shot.part.Parent and os.clock() - shot.time < 0.25) then
