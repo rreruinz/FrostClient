@@ -26,6 +26,7 @@ local FILES = {
     { "ui", "keybind", "ui/keybind.lua" },
     { "ui", "topbar", "ui/topbar.lua" },
     { "ui", "notfication", "ui/extras/notfication.lua" },
+    { "ui", "moddetection", "ui/main/mainfunctions/moddetection.lua" },
 }
 for _, tab in ipairs({ "combat", "visuals", "world", "misc", "rage" }) do
     for i = 1, 2 do
